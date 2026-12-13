@@ -515,6 +515,23 @@ async function archiveCurrentSession() {
   appendMessage("ai", `Session archived for **${record.patient_name}** (${navigator.onLine ? "synced / queued" : "queued for offline sync"}).`);
 }
 
+function isStockQuery(text) {
+  const lower = String(text || "").toLowerCase();
+  if (
+    /\b(stock|pharmacy|inventory|medications?|medication|drug|drugs|tablet|tablets|syrup|capsule|capsules|mg|ml|dispense|available|left)\b/.test(lower)
+  ) {
+    return true;
+  }
+  if (/\b(do we have|got any|any .* in stock|what of)\b/.test(lower)) {
+    return true;
+  }
+  const words = lower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 3);
+  return state.pharmacyStock.some((item) => {
+    const med = String(item.medication_name || "").toLowerCase();
+    return words.some((w) => med.includes(w));
+  });
+}
+
 function buildStockReply(queryText) {
   const lower = String(queryText || "").toLowerCase();
   if (!state.pharmacyStock.length) {
@@ -522,8 +539,10 @@ function buildStockReply(queryText) {
   }
 
   const stopWords = new Set([
-    "do", "we", "have", "any", "is", "are", "there", "in", "stock",
-    "pharmacy", "check", "what", "medications", "medication", "to", "the", "a", "an", "for"
+    "yes", "no", "ok", "okay", "please", "do", "we", "have", "any", "is", "are",
+    "there", "in", "stock", "pharmacy", "inventory", "check", "what", "of",
+    "medications", "medication", "drug", "drugs", "to", "the", "a", "an", "for",
+    "left", "available", "got", "me", "us"
   ]);
   const terms = lower
     .replace(/[^a-z0-9\s]/g, " ")
@@ -577,15 +596,7 @@ function buildConversationalReply(prompt) {
 }
 
 async function generateAssistantReply(prompt) {
-  const lower = prompt.toLowerCase();
-  if (
-    lower.includes("stock") ||
-    lower.includes("pharmacy") ||
-    lower.includes("in stock") ||
-    lower.includes("amoxicillin") ||
-    lower.includes("amoxillin") ||
-    lower.includes("paracetamol")
-  ) {
+  if (isStockQuery(prompt)) {
     return buildStockReply(prompt);
   }
 
