@@ -528,7 +528,7 @@ function renderAdminArchiveViewer() {
             <strong>${escapeHtml(s.patient_name || "Unnamed Patient")}</strong>
             <span class="sub-muted">${escapeHtml(dateStr)}</span>
           </div>
-          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} &bull; Sex: ${escapeHtml(s.patient_sex || "-")} &bull; Vitals: ${escapeHtml(s.vitals || "-")}</div>
+          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} • Sex: ${escapeHtml(s.patient_sex || "-")} • Vitals: ${escapeHtml(s.vitals || "-")}</div>
           <div class="archive-summary">${escapeHtml(s.summary || `${msgCount} recorded messages.`)}</div>
         </div>
       `;
@@ -797,7 +797,7 @@ function renderChatFeed() {
         <div class="msg-row ${isUser ? "user" : "ai"}">
           <div class="avatar ${isUser ? "user" : "ai"}">${isUser ? "U" : "M"}</div>
           <div class="msg-bubble">
-            <div class="msg-meta">${isUser ? "Clinician" : "MARIA &bull; Clinical AI Assistant"}</div>
+            <div class="msg-meta">${isUser ? "Clinician" : "MARIA • Clinical AI Assistant"}</div>
             <div class="msg-text">${formatSimpleMarkdown(m.text)}</div>
           </div>
         </div>
@@ -820,14 +820,14 @@ function formatSimpleMarkdown(text) {
 
 function escapeHtml(str) {
   return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """);
 }
 
 function escapeAttr(str) {
-  return escapeHtml(str).replace(/'/g, "&#39;");
+  return escapeHtml(str).replace(/'/g, "'");
 }
 
 async function submitPromptText(promptText, options = {}) {
@@ -1044,7 +1044,7 @@ function bindEvents() {
       <div class="msg-row ai">
         <div class="avatar ai">M</div>
         <div class="msg-bubble">
-          <div class="msg-meta">MARIA &bull; Clinical AI Assistant</div>
+          <div class="msg-meta">MARIA • Clinical AI Assistant</div>
           <div class="msg-text"><p>Started a fresh consultation. Enter patient context or ask a clinical question.</p></div>
         </div>
       </div>
@@ -1113,34 +1113,7 @@ async function boot() {
   }
 }
 
-boot();for",
-    "left", "available", "got", "me", "us", "out"
-  ]);
-  const terms = lower
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !stopWords.has(w));
-
-  if (terms.length > 0 && terms.length <= 4) {
-    const matches = state.pharmacyStock.filter((item) => {
-      const med = String(item.medication_name || "").toLowerCase();
-      return terms.some((t) => med.includes(t));
-    });
-
-    if (matches.length === 0) {
-      return `I didn't find **${terms.join(", ")}** in current pharmacy stock.`;
-    }
-
-    return `Matching pharmacy stock:\n${matches
-      .map((item) => {
-        const st = getStockStatus(item);
-        return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
-      })
-      .join("\n")}`;
-  }
-
-  const lines = state.pharmacyStock.map((item) => {
-    const st = getStockStatus(item);
+boot();etStockStatus(item);
     return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
   });
 
