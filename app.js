@@ -525,7 +525,7 @@ function renderAdminArchiveViewer() {
             <strong>${escapeHtml(s.patient_name || "Unnamed Patient")}</strong>
             <span class="sub-muted">${escapeHtml(dateStr)}</span>
           </div>
-          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} • Sex: ${escapeHtml(s.patient_sex || "-")} • Vitals: ${escapeHtml(s.vitals || "-")}</div>
+          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} &bull; Sex: ${escapeHtml(s.patient_sex || "-")} &bull; Vitals: ${escapeHtml(s.vitals || "-")}</div>
           <div class="archive-summary">${escapeHtml(s.summary || `${msgCount} recorded messages.`)}</div>
         </div>
       `;
@@ -751,7 +751,7 @@ function renderChatFeed() {
         <div class="msg-row ${isUser ? "user" : "ai"}">
           <div class="avatar ${isUser ? "user" : "ai"}">${isUser ? "U" : "M"}</div>
           <div class="msg-bubble">
-            <div class="msg-meta">${isUser ? "Clinician" : "MARIA • Clinical AI Assistant"}</div>
+            <div class="msg-meta">${isUser ? "Clinician" : "MARIA &bull; Clinical AI Assistant"}</div>
             <div class="msg-text">${formatSimpleMarkdown(m.text)}</div>
           </div>
         </div>
@@ -774,14 +774,14 @@ function formatSimpleMarkdown(text) {
 
 function escapeHtml(str) {
   return String(str || "")
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-    .replace(/"/g, """);
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function escapeAttr(str) {
-  return escapeHtml(str).replace(/'/g, "'");
+  return escapeHtml(str).replace(/'/g, "&#39;");
 }
 
 function initVoiceRecognition() {
@@ -913,7 +913,7 @@ function bindEvents() {
       <div class="msg-row ai">
         <div class="avatar ai">M</div>
         <div class="msg-bubble">
-          <div class="msg-meta">MARIA • Clinical AI Assistant</div>
+          <div class="msg-meta">MARIA &bull; Clinical AI Assistant</div>
           <div class="msg-text"><p>Started a fresh consultation. Enter patient context or ask a clinical question.</p></div>
         </div>
       </div>
