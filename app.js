@@ -2,6 +2,7 @@ const SYNC_QUEUE_KEY = "maria_sync_queue_v1";
 const ARCHIVE_CACHE_KEY = "maria_archived_sessions_v1";
 const STOCK_CACHE_KEY = "maria_pharmacy_stock_v1";
 const GEMINI_KEY_STORAGE = "maria_gemini_api_key_v1";
+const ALLOWED_ROLES = new Set(["admin", "doctor", "clinician", "pharmacist"]);
 
 const state = {
   supabase: null,
@@ -180,6 +181,11 @@ async function flushSyncQueue() {
   await syncRemoteData();
 }
 
+function normalizeRole(rawRole) {
+  const cleaned = String(rawRole || "").trim().toLowerCase();
+  return ALLOWED_ROLES.has(cleaned) ? cleaned : "clinician";
+}
+
 function applyRoleAndView() {
   if (!state.session) {
     els.appShell.classList.add("hidden");
@@ -190,8 +196,8 @@ function applyRoleAndView() {
   els.loginGate.classList.add("hidden");
   els.appShell.classList.remove("hidden");
 
-  const displayName = state.profile?.full_name || state.session.user.email || "User";
-  const normalizedRole = String(state.role || "clinician").toLowerCase();
+  const displayName = state.profile?.full_name || state.profile?.email || state.session.user.email || "User";
+  const normalizedRole = normalizeRole(state.role);
   els.activeUserLabel.textContent = `${displayName} (${normalizedRole})`;
 
   const isAdmin = normalizedRole === "admin";
@@ -217,25 +223,36 @@ async function resolveUserRole() {
   state.role = "clinician";
 
   if (!state.supabase || !state.session?.user) {
+    state.activeView = "clinical";
     return;
   }
 
-  const metaRole = state.session.user.user_metadata?.role || state.session.user.app_metadata?.role;
-  if (metaRole) {
-    state.role = String(metaRole).toLowerCase();
+  const user = state.session.user;
+
+  let { data, error } = await state.supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (!data && user.email) {
+    const byEmail = await state.supabase
+      .from("profiles")
+      .select("*")
+      .eq("email", user.email)
+      .maybeSingle();
+    if (!byEmail.error && byEmail.data) {
+      data = byEmail.data;
+      error = null;
+    }
   }
 
-  const { data } = await state.supabase
-    .from("profiles")
-    .select("id, full_name, role")
-    .eq("id", state.session.user.id)
-    .single();
-
-  if (data) {
+  if (!error && data && data.role) {
     state.profile = data;
-    if (data.role) {
-      state.role = String(data.role).toLowerCase();
-    }
+    state.role = normalizeRole(data.role);
+  } else {
+    const metaRole = user.user_metadata?.role || user.app_metadata?.role || "clinician";
+    state.role = normalizeRole(metaRole);
   }
 
   state.activeView = state.role === "admin" ? "admin" : "clinical";
@@ -455,7 +472,7 @@ function renderAdminArchiveViewer() {
             <strong>${escapeHtml(s.patient_name || "Unnamed Patient")}</strong>
             <span class="sub-muted">${escapeHtml(dateStr)}</span>
           </div>
-          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} • Sex: ${escapeHtml(s.patient_sex || "-")} • Vitals: ${escapeHtml(s.vitals || "-")}</div>
+          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} &bull; Sex: ${escapeHtml(s.patient_sex || "-")} &bull; Vitals: ${escapeHtml(s.vitals || "-")}</div>
           <div class="archive-summary">${escapeHtml(s.summary || `${msgCount} recorded messages.`)}</div>
         </div>
       `;
@@ -517,9 +534,30 @@ function buildStockReply(queryText) {
   return `Current pharmacy stock status:\n${lines.join("\n")}`;
 }
 
+function looksLikeClinicalOrSoap(text) {
+  const lower = String(text || "").toLowerCase();
+  if (/\b(soap|subjective|objective|assessment|plan|note)\b/.test(lower)) return true;
+  if (/\b(pain|fever|cough|headache|bp|vitals|temp|symptom|patient|diagnosis|dose|medication|rash|nausea|dizzy)\b/.test(lower)) return true;
+  return false;
+}
+
+function buildConversationalReply(prompt) {
+  const lower = String(prompt || "").trim().toLowerCase();
+  if (/^(hi|hey|hello|yo|sup|good morning|good afternoon|good evening)\b/.test(lower)) {
+    return "Hey! I'm **MARIA**. How can I help you today—chatting, checking pharmacy stock, or working through a clinical case?";
+  }
+  return `Got it—you said: "${prompt}". Ask me anything, check pharmacy stock, or share patient symptoms when you want a SOAP note.`;
+}
+
 async function generateAssistantReply(prompt) {
   const lower = prompt.toLowerCase();
-  if (lower.includes("stock") || lower.includes("pharmacy") || lower.includes("in stock") || lower.includes("amoxicillin") || lower.includes("paracetamol")) {
+  if (
+    lower.includes("stock") ||
+    lower.includes("pharmacy") ||
+    lower.includes("in stock") ||
+    lower.includes("amoxicillin") ||
+    lower.includes("paracetamol")
+  ) {
     return buildStockReply(prompt);
   }
 
@@ -549,7 +587,7 @@ async function generateAssistantReply(prompt) {
               {
                 parts: [
                   {
-                    text: `You are MARIA, a clinical AI assistant. Context: ${patientSummary || "None"}. Pharmacy stock: ${stockContext || "None"}. SOAP auto-mode: ${state.soapAutoMode ? "On" : "Off"}. User prompt: ${prompt}`
+                    text: `You are MARIA, a helpful clinical & pharmacy AI assistant. Converse naturally like a capable assistant. Only include a SOAP note if the user asks for one or provides patient symptoms/vitals to document. Context: ${patientSummary || "None"}. Pharmacy stock: ${stockContext || "None"}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
                   }
                 ]
               }
@@ -561,15 +599,15 @@ async function generateAssistantReply(prompt) {
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (text) return text;
     } catch {
-      // Fall back to structured clinical guidance below
+      // Fall back to local response
     }
   }
 
-  const soapNote = state.soapAutoMode
-    ? `\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Clinical assessment pending verification.\n- **P:** Clarify symptom duration, red flags, and check pharmacy availability.`
-    : "";
+  if (state.soapAutoMode && looksLikeClinicalOrSoap(prompt)) {
+    return `Here is a draft SOAP note based on what you shared:\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Clinical assessment pending verification.\n- **P:** Confirm history, check red flags, and verify medication availability.`;
+  }
 
-  return `I noted your query regarding **"${prompt}"**${patientSummary ? ` (${patientSummary})` : ""}.${soapNote}`;
+  return buildConversationalReply(prompt);
 }
 
 function renderChatFeed() {
@@ -581,7 +619,7 @@ function renderChatFeed() {
         <div class="msg-row ${isUser ? "user" : "ai"}">
           <div class="avatar ${isUser ? "user" : "ai"}">${isUser ? "U" : "M"}</div>
           <div class="msg-bubble">
-            <div class="msg-meta">${isUser ? "Clinician" : "MARIA • Clinical AI Assistant"}</div>
+            <div class="msg-meta">${isUser ? "Clinician" : "MARIA &bull; Clinical AI Assistant"}</div>
             <div class="msg-text">${formatSimpleMarkdown(m.text)}</div>
           </div>
         </div>
@@ -612,10 +650,6 @@ function escapeHtml(str) {
 
 function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, "&#39;");
-}
-
-function escapeAttr(str) {
-  return escapeHtml(str).replace(/'/g, "'");
 }
 
 function initVoiceRecognition() {
@@ -720,7 +754,7 @@ function bindEvents() {
   });
 
   els.switchToAdminBtn?.addEventListener("click", async () => {
-    if (state.role !== "admin") return;
+    if (normalizeRole(state.role) !== "admin") return;
     state.activeView = "admin";
     applyRoleAndView();
     await syncRemoteData();
@@ -747,7 +781,7 @@ function bindEvents() {
       <div class="msg-row ai">
         <div class="avatar ai">M</div>
         <div class="msg-bubble">
-          <div class="msg-meta">MARIA • Clinical AI Assistant</div>
+          <div class="msg-meta">MARIA &bull; Clinical AI Assistant</div>
           <div class="msg-text"><p>Started a fresh consultation. Enter patient context or ask a clinical question.</p></div>
         </div>
       </div>
