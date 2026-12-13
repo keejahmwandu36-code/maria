@@ -7,7 +7,8 @@ const state = {
   supabase: null,
   session: null,
   profile: null,
-  isAdmin: false,
+  role: "clinician",
+  activeView: "clinical",
   soapAutoMode: true,
   messages: [],
   archivedSessions: [],
@@ -22,19 +23,19 @@ const els = {};
 
 function cacheElements() {
   const ids = [
-    "sidebar", "menuToggleBtn", "networkStatusBadge", "adminAuthStatus",
-    "syncQueueCount", "flushQueueBtn", "openAdminLoginBtn", "openAdminPanelBtn",
-    "adminLogoutBtn", "newConsultationBtn", "geminiKeyInput", "patientNameInput",
-    "patientAgeInput", "patientSexInput", "patientVitalsInput", "archivedCountLabel",
-    "exportJsonBtn", "archiveList", "transcribeModeBtn", "soapModeState",
-    "archiveBtn", "chatFeed", "recordingBar", "recordingStatusText", "stopVoiceBtn",
-    "composerForm", "voiceBtn", "promptInput", "sendBtn", "adminLoginModal",
-    "closeAdminLoginBtn", "adminLoginForm", "adminEmailInput", "adminPasswordInput",
-    "adminLoginError", "cancelAdminLoginBtn", "submitAdminLoginBtn", "adminPanelModal",
-    "closeAdminPanelBtn", "tabStockBtn", "tabArchiveBtn", "stockTab", "archiveTab",
-    "stockForm", "stockEditId", "stockMedName", "stockQty", "stockReorder",
-    "stockUnit", "saveStockBtn", "cancelStockEditBtn", "stockTableBody",
-    "adminArchiveViewer"
+    "loginGate", "portalLoginForm", "loginEmailInput", "loginPasswordInput",
+    "loginErrorBox", "loginSubmitBtn", "appShell", "sidebar", "roleSubtitle",
+    "networkStatusBadge", "activeUserLabel", "syncQueueCount", "flushQueueBtn",
+    "switchToAdminBtn", "switchToClinicalBtn", "logoutBtn",
+    "clinicalSidebarControls", "newConsultationBtn", "geminiKeyInput",
+    "patientNameInput", "patientAgeInput", "patientSexInput", "patientVitalsInput",
+    "archivedCountLabel", "exportJsonBtn", "archiveList", "clinicalView",
+    "menuToggleBtn", "transcribeModeBtn", "soapModeState", "archiveBtn",
+    "chatFeed", "recordingBar", "recordingStatusText", "stopVoiceBtn",
+    "composerForm", "voiceBtn", "promptInput", "sendBtn", "adminView",
+    "adminMenuToggleBtn", "refreshAdminDataBtn", "stockForm", "stockEditId",
+    "stockMedName", "stockQty", "stockReorder", "stockUnit", "saveStockBtn",
+    "cancelStockEditBtn", "stockTableBody", "adminArchiveViewer"
   ];
   ids.forEach((id) => {
     els[id] = document.getElementById(id);
@@ -89,7 +90,7 @@ function updateNetworkBadge() {
     els.networkStatusBadge.className = "status-badge offline";
   } else if (online) {
     els.networkStatusBadge.textContent = "Online";
-    els.networkStatusBadge.className = "status-badge live";
+    els.networkStatusBadge.className = "status-badge";
   } else {
     els.networkStatusBadge.textContent = "Offline";
     els.networkStatusBadge.className = "status-badge offline";
@@ -176,40 +177,52 @@ async function flushSyncQueue() {
   state.isSyncing = false;
   updateQueueUI();
 
-  await fetchRemoteStock();
-  await fetchRemoteConsultations();
-  renderStockTable();
-  renderArchiveSidebar();
-  renderAdminArchiveViewer();
+  await syncRemoteData();
 }
 
-function updateAuthUI() {
-  if (state.session && state.isAdmin) {
-    const label = state.profile?.full_name || state.session.user.email || "Admin";
-    els.adminAuthStatus.textContent = `Signed in as ${label} (Admin)`;
-    els.openAdminLoginBtn.classList.add("hidden");
-    els.openAdminPanelBtn.classList.remove("hidden");
-    els.adminLogoutBtn.classList.remove("hidden");
-  } else if (state.session) {
-    els.adminAuthStatus.textContent = `Signed in (${state.session.user.email})`;
-    els.openAdminLoginBtn.classList.add("hidden");
-    els.openAdminPanelBtn.classList.add("hidden");
-    els.adminLogoutBtn.classList.remove("hidden");
+function applyRoleAndView() {
+  if (!state.session) {
+    els.appShell.classList.add("hidden");
+    els.loginGate.classList.remove("hidden");
+    return;
+  }
+
+  els.loginGate.classList.add("hidden");
+  els.appShell.classList.remove("hidden");
+
+  const displayName = state.profile?.full_name || state.session.user.email || "User";
+  const normalizedRole = String(state.role || "clinician").toLowerCase();
+  els.activeUserLabel.textContent = `${displayName} (${normalizedRole})`;
+
+  const isAdmin = normalizedRole === "admin";
+  els.switchToAdminBtn.classList.toggle("hidden", !isAdmin);
+  els.switchToClinicalBtn.classList.toggle("hidden", !isAdmin);
+
+  if (state.activeView === "admin" && isAdmin) {
+    els.clinicalView.classList.add("hidden");
+    els.adminView.classList.remove("hidden");
+    els.clinicalSidebarControls.classList.add("hidden");
+    els.roleSubtitle.textContent = "Admin Dashboard";
   } else {
-    els.adminAuthStatus.textContent = "Signed out (Clinical Mode)";
-    els.openAdminLoginBtn.classList.remove("hidden");
-    els.openAdminPanelBtn.classList.add("hidden");
-    els.adminLogoutBtn.classList.add("hidden");
+    state.activeView = "clinical";
+    els.adminView.classList.add("hidden");
+    els.clinicalView.classList.remove("hidden");
+    els.clinicalSidebarControls.classList.remove("hidden");
+    els.roleSubtitle.textContent = `${normalizedRole.charAt(0).toUpperCase() + normalizedRole.slice(1)} Workspace`;
   }
 }
 
-async function refreshProfileRole() {
-  state.isAdmin = false;
+async function resolveUserRole() {
   state.profile = null;
+  state.role = "clinician";
 
   if (!state.supabase || !state.session?.user) {
-    updateAuthUI();
     return;
+  }
+
+  const metaRole = state.session.user.user_metadata?.role || state.session.user.app_metadata?.role;
+  if (metaRole) {
+    state.role = String(metaRole).toLowerCase();
   }
 
   const { data } = await state.supabase
@@ -220,32 +233,12 @@ async function refreshProfileRole() {
 
   if (data) {
     state.profile = data;
-    state.isAdmin = data.role === "admin";
-  }
-  updateAuthUI();
-}
-
-async function initAuthListener() {
-  if (!state.supabase) {
-    updateAuthUI();
-    return;
-  }
-
-  const { data } = await state.supabase.auth.getSession();
-  state.session = data?.session || null;
-  await refreshProfileRole();
-
-  state.supabase.auth.onAuthStateChange(async (_event, session) => {
-    state.session = session;
-    await refreshProfileRole();
-    if (session && navigator.onLine) {
-      await fetchRemoteStock();
-      await fetchRemoteConsultations();
-      renderStockTable();
-      renderArchiveSidebar();
-      renderAdminArchiveViewer();
+    if (data.role) {
+      state.role = String(data.role).toLowerCase();
     }
-  });
+  }
+
+  state.activeView = state.role === "admin" ? "admin" : "clinical";
 }
 
 async function fetchRemoteStock() {
@@ -273,6 +266,15 @@ async function fetchRemoteConsultations() {
     state.archivedSessions = data;
     saveLocalData();
   }
+}
+
+async function syncRemoteData() {
+  if (!navigator.onLine || !state.supabase) return;
+  await fetchRemoteStock();
+  await fetchRemoteConsultations();
+  renderStockTable();
+  renderArchiveSidebar();
+  renderAdminArchiveViewer();
 }
 
 function getStockStatus(item) {
@@ -651,6 +653,10 @@ function bindEvents() {
     els.sidebar?.classList.toggle("open");
   });
 
+  els.adminMenuToggleBtn?.addEventListener("click", () => {
+    els.sidebar?.classList.toggle("open");
+  });
+
   window.addEventListener("online", async () => {
     updateQueueUI();
     await flushSyncQueue();
@@ -665,6 +671,63 @@ function bindEvents() {
   els.geminiKeyInput?.addEventListener("change", () => {
     localStorage.setItem(GEMINI_KEY_STORAGE, els.geminiKeyInput.value.trim());
   });
+
+  els.portalLoginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.loginErrorBox.classList.add("hidden");
+
+    if (!state.supabase) {
+      els.loginErrorBox.textContent = "Supabase client failed to initialize.";
+      els.loginErrorBox.classList.remove("hidden");
+      return;
+    }
+
+    const email = els.loginEmailInput.value.trim();
+    const password = els.loginPasswordInput.value;
+    els.loginSubmitBtn.disabled = true;
+    els.loginSubmitBtn.textContent = "Signing in...";
+
+    const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
+    els.loginSubmitBtn.disabled = false;
+    els.loginSubmitBtn.textContent = "Sign In to MARIA";
+
+    if (error) {
+      els.loginErrorBox.textContent = error.message;
+      els.loginErrorBox.classList.remove("hidden");
+      return;
+    }
+
+    state.session = data.session;
+    await resolveUserRole();
+    applyRoleAndView();
+    els.portalLoginForm.reset();
+    await syncRemoteData();
+  });
+
+  els.logoutBtn?.addEventListener("click", async () => {
+    if (state.supabase) {
+      await state.supabase.auth.signOut();
+    }
+    state.session = null;
+    state.profile = null;
+    state.role = "clinician";
+    state.activeView = "clinical";
+    applyRoleAndView();
+  });
+
+  els.switchToAdminBtn?.addEventListener("click", async () => {
+    if (state.role !== "admin") return;
+    state.activeView = "admin";
+    applyRoleAndView();
+    await syncRemoteData();
+  });
+
+  els.switchToClinicalBtn?.addEventListener("click", () => {
+    state.activeView = "clinical";
+    applyRoleAndView();
+  });
+
+  els.refreshAdminDataBtn?.addEventListener("click", syncRemoteData);
 
   els.transcribeModeBtn?.addEventListener("click", () => {
     state.soapAutoMode = !state.soapAutoMode;
@@ -726,94 +789,6 @@ function bindEvents() {
     state.recognition?.stop();
   });
 
-  els.openAdminLoginBtn?.addEventListener("click", () => {
-    els.adminLoginError.classList.add("hidden");
-    els.adminLoginModal.classList.remove("hidden");
-  });
-
-  els.closeAdminLoginBtn?.addEventListener("click", () => {
-    els.adminLoginModal.classList.add("hidden");
-  });
-
-  els.cancelAdminLoginBtn?.addEventListener("click", () => {
-    els.adminLoginModal.classList.add("hidden");
-  });
-
-  els.adminLoginForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    els.adminLoginError.classList.add("hidden");
-
-    if (!state.supabase) {
-      els.adminLoginError.textContent = "Supabase client failed to initialize.";
-      els.adminLoginError.classList.remove("hidden");
-      return;
-    }
-
-    const email = els.adminEmailInput.value.trim();
-    const password = els.adminPasswordInput.value;
-
-    const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      els.adminLoginError.textContent = error.message;
-      els.adminLoginError.classList.remove("hidden");
-      return;
-    }
-
-    state.session = data.session;
-    await refreshProfileRole();
-    els.adminLoginModal.classList.add("hidden");
-    els.adminLoginForm.reset();
-
-    if (navigator.onLine) {
-      await fetchRemoteStock();
-      await fetchRemoteConsultations();
-      renderStockTable();
-      renderArchiveSidebar();
-      renderAdminArchiveViewer();
-    }
-  });
-
-  els.adminLogoutBtn?.addEventListener("click", async () => {
-    if (state.supabase) {
-      await state.supabase.auth.signOut();
-    }
-    state.session = null;
-    state.profile = null;
-    state.isAdmin = false;
-    updateAuthUI();
-    els.adminPanelModal.classList.add("hidden");
-  });
-
-  els.openAdminPanelBtn?.addEventListener("click", async () => {
-    if (!state.isAdmin) return;
-    if (navigator.onLine) {
-      await fetchRemoteStock();
-      await fetchRemoteConsultations();
-    }
-    renderStockTable();
-    renderAdminArchiveViewer();
-    els.adminPanelModal.classList.remove("hidden");
-  });
-
-  els.closeAdminPanelBtn?.addEventListener("click", () => {
-    els.adminPanelModal.classList.add("hidden");
-  });
-
-  els.tabStockBtn?.addEventListener("click", () => {
-    els.tabStockBtn.classList.add("active");
-    els.tabArchiveBtn.classList.remove("active");
-    els.stockTab.classList.remove("hidden");
-    els.archiveTab.classList.add("hidden");
-  });
-
-  els.tabArchiveBtn?.addEventListener("click", () => {
-    els.tabArchiveBtn.classList.add("active");
-    els.tabStockBtn.classList.remove("active");
-    els.archiveTab.classList.remove("hidden");
-    els.stockTab.classList.add("hidden");
-    renderAdminArchiveViewer();
-  });
-
   els.stockForm?.addEventListener("submit", handleStockSubmit);
   els.cancelStockEditBtn?.addEventListener("click", resetStockForm);
 }
@@ -828,14 +803,19 @@ async function boot() {
   renderStockTable();
   renderArchiveSidebar();
   renderAdminArchiveViewer();
-  await initAuthListener();
 
-  if (navigator.onLine && state.supabase) {
-    await fetchRemoteStock();
-    await fetchRemoteConsultations();
-    renderStockTable();
-    renderArchiveSidebar();
-    renderAdminArchiveViewer();
+  if (state.supabase) {
+    const { data } = await state.supabase.auth.getSession();
+    state.session = data?.session || null;
+    if (state.session) {
+      await resolveUserRole();
+    }
+  }
+
+  applyRoleAndView();
+
+  if (state.session && navigator.onLine && state.supabase) {
+    await syncRemoteData();
     if (state.syncQueue.length > 0) {
       await flushSyncQueue();
     }

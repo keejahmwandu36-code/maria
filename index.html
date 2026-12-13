@@ -9,82 +9,111 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-  <div class="app">
+  <section class="auth-gate" id="loginGate">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark">M</div>
+        <div>
+          <div class="brand-title">MARIA</div>
+          <div class="brand-sub">O-Tech Clinical & Pharmacy Suite</div>
+        </div>
+      </div>
+      <p class="auth-copy">
+        Sign in with your account to open the <strong>Admin Dashboard</strong> or the <strong>MARIA Clinical & Pharmacy Dashboard</strong>.
+      </p>
+      <form id="portalLoginForm" class="auth-form">
+        <label class="field-label" for="loginEmailInput">Email Address</label>
+        <input type="email" id="loginEmailInput" class="text-input" required placeholder="name@clinic.org" autocomplete="email" />
+
+        <label class="field-label" for="loginPasswordInput">Password</label>
+        <input type="password" id="loginPasswordInput" class="text-input" required placeholder="Enter your password" autocomplete="current-password" />
+
+        <div class="auth-error hidden" id="loginErrorBox"></div>
+
+        <button type="submit" class="primary-btn" id="loginSubmitBtn">Sign In to MARIA</button>
+      </form>
+      <div class="auth-footer-note">
+        Role access (Admin, Doctor, Clinician, Pharmacist) is assigned in your profile.
+      </div>
+    </div>
+  </section>
+
+  <div class="app hidden" id="appShell">
     <aside class="sidebar" id="sidebar">
       <div class="brand-box">
         <div class="brand-mark">M</div>
         <div>
           <div class="brand-title">MARIA</div>
-          <div class="brand-sub">O-Tech Clinical AI</div>
+          <div class="brand-sub" id="roleSubtitle">Clinical Workspace</div>
         </div>
       </div>
 
-      <div class="panel-card" id="adminSyncCard">
+      <div class="panel-card">
         <div class="panel-header-row">
-          <span class="panel-label">Admin & Sync</span>
+          <span class="panel-label">Session & Sync</span>
           <span class="status-badge" id="networkStatusBadge">Online</span>
         </div>
-        <div class="auth-status-text" id="adminAuthStatus">Signed out (Clinical Mode)</div>
+        <div class="user-pill" id="activeUserLabel">Signed in</div>
         <div class="queue-row">
           <span>Sync Queue: <strong id="syncQueueCount">0 pending</strong></span>
           <button type="button" class="mini-btn" id="flushQueueBtn">Sync Now</button>
         </div>
-        <div class="auth-actions">
-          <button type="button" class="secondary-btn" id="openAdminLoginBtn">Admin Login</button>
-          <button type="button" class="secondary-btn hidden" id="openAdminPanelBtn">Admin Panel</button>
-          <button type="button" class="ghost-btn hidden" id="adminLogoutBtn">Sign Out</button>
-        </div>
+        <button type="button" class="secondary-btn hidden" id="switchToAdminBtn">Admin Dashboard</button>
+        <button type="button" class="secondary-btn hidden" id="switchToClinicalBtn">Clinical Dashboard</button>
+        <button type="button" class="ghost-btn" id="logoutBtn">Sign Out</button>
       </div>
 
-      <button type="button" class="primary-btn" id="newConsultationBtn">+ New Consultation</button>
+      <div id="clinicalSidebarControls">
+        <button type="button" class="primary-btn" id="newConsultationBtn">+ New Consultation</button>
 
-      <div class="panel-card">
-        <div class="panel-header-row">
-          <span class="panel-label">AI Intelligence</span>
-          <span class="status-badge live">Live AI Active</span>
+        <div class="panel-card mt-6">
+          <div class="panel-header-row">
+            <span class="panel-label">AI Intelligence</span>
+            <span class="status-badge">Live AI Active</span>
+          </div>
+          <p class="panel-help">
+            Clinical reasoning, voice transcription, SOAP structuring, and live pharmacy stock lookup.
+          </p>
+          <input
+            type="password"
+            id="geminiKeyInput"
+            class="text-input"
+            placeholder="Optional Gemini API Key (AIza...)"
+            autocomplete="off"
+          />
         </div>
-        <p class="panel-help">
-          Powered by live medical reasoning + voice interaction, pharmacy stock awareness, and hybrid online/offline syncing.
-        </p>
-        <input
-          type="password"
-          id="geminiKeyInput"
-          class="text-input"
-          placeholder="Optional Gemini API Key (AIza...)"
-          autocomplete="off"
-        />
-      </div>
 
-      <div class="panel-card">
-        <div class="panel-label">Active Patient Context</div>
-        <input type="text" id="patientNameInput" class="text-input" placeholder="Patient Name (e.g., Chanda Mwansa)" />
-        <div class="row-2">
-          <input type="text" id="patientAgeInput" class="text-input" placeholder="Age" />
-          <select id="patientSexInput" class="text-input">
-            <option value="Female">Female</option>
-            <option value="Male">Male</option>
-            <option value="Other">Other</option>
-          </select>
+        <div class="panel-card mt-6">
+          <div class="panel-label">Active Patient Context</div>
+          <input type="text" id="patientNameInput" class="text-input" placeholder="Patient Name (e.g., Chanda Mwansa)" />
+          <div class="row-2">
+            <input type="text" id="patientAgeInput" class="text-input" placeholder="Age" />
+            <select id="patientSexInput" class="text-input">
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+          <input type="text" id="patientVitalsInput" class="text-input" placeholder="Vitals (e.g., Temp 38.8C, BP 120/80)" />
         </div>
-        <input type="text" id="patientVitalsInput" class="text-input" placeholder="Vitals (e.g., Temp 38.8C, BP 120/80)" />
-      </div>
 
-      <div class="panel-card">
-        <div class="panel-header-row">
-          <span class="panel-label" id="archivedCountLabel">Archived Sessions (0)</span>
-          <button type="button" class="link-btn" id="exportJsonBtn">Export JSON</button>
+        <div class="panel-card mt-6">
+          <div class="panel-header-row">
+            <span class="panel-label" id="archivedCountLabel">Archived Sessions (0)</span>
+            <button type="button" class="link-btn" id="exportJsonBtn">Export JSON</button>
+          </div>
+          <div class="archive-list" id="archiveList"></div>
         </div>
-        <div class="archive-list" id="archiveList"></div>
       </div>
     </aside>
 
-    <main class="main-pane">
+    <main class="main-pane" id="clinicalView">
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" class="icon-btn mobile-only" id="menuToggleBtn" aria-label="Toggle Menu">☰</button>
           <div>
             <h1 class="page-title">MARIA</h1>
-            <p class="page-subtitle">Medical Audio Recognition, Interaction, and Archiving • O-Tech Clinical AI</p>
+            <p class="page-subtitle">Medical Audio Recognition, Interaction, and Archiving • Doctors, Clinicians & Pharmacists</p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -101,8 +130,8 @@
           <div class="msg-bubble">
             <div class="msg-meta">MARIA • Clinical AI Assistant</div>
             <div class="msg-text">
-              <p>Hello. I am <strong>MARIA</strong>, your clinical AI assistant for consultation support, SOAP structuring, and pharmacy stock checks.</p>
-              <p class="mt-6">Ask a medical or pharmacy stock question below, or use the <strong>microphone</strong> button to speak naturally.</p>
+              <p>Hello. I am <strong>MARIA</strong>, ready for clinical consultations, SOAP documentation, and pharmacy stock checks.</p>
+              <p class="mt-6">Type below or tap the <strong>microphone</strong> button to start.</p>
             </div>
           </div>
         </div>
@@ -120,8 +149,68 @@
             type="text"
             id="promptInput"
             class="composer-input"
-            placeholder="Ask a medical question, check pharmacy stock, or describe a patient case..."
+            placeholder="Ask a clinical question, check pharmacy stock, or describe a patient..."
             autocomplete="off"
           />
           <button type="submit" class="send-btn" id="sendBtn">Send</button>
-        </form
+        </form>
+        <div class="disclaimer">
+          MARIA supports clinical and pharmacy workflows; always verify clinical decisions and dispensing with qualified professionals.
+        </div>
+      </footer>
+    </main>
+
+    <main class="main-pane hidden" id="adminView">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-only" id="adminMenuToggleBtn" aria-label="Toggle Menu">☰</button>
+          <div>
+            <h1 class="page-title">MARIA Admin Dashboard</h1>
+            <p class="page-subtitle">Pharmacy Inventory & Archived Consultations</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="pill-btn" id="refreshAdminDataBtn">Refresh Data</button>
+        </div>
+      </header>
+
+      <div class="workspace-panel">
+        <section class="section-card">
+          <h2>Pharmacy Stock Management</h2>
+          <form id="stockForm" class="stock-form">
+            <input type="hidden" id="stockEditId" />
+            <input type="text" id="stockMedName" class="text-input" placeholder="Medication Name (e.g., Amoxicillin 500mg)" required />
+            <input type="number" id="stockQty" class="text-input" placeholder="Quantity" min="0" required />
+            <input type="number" id="stockReorder" class="text-input" placeholder="Reorder Level" min="0" value="10" required />
+            <input type="text" id="stockUnit" class="text-input" placeholder="Unit (tablets, bottles)" value="units" required />
+            <button type="submit" class="primary-btn" id="saveStockBtn">Save Stock</button>
+            <button type="button" class="ghost-btn hidden" id="cancelStockEditBtn">Cancel</button>
+          </form>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Medication</th>
+                  <th>Quantity</th>
+                  <th>Reorder Level</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="stockTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section-card">
+          <h2>Archived Consultations</h2>
+          <div class="archive-viewer" id="adminArchiveViewer"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
