@@ -70,7 +70,8 @@ const state = {
   syncQueue: [],
   recognition: null,
   isListening: false,
-  isSyncing: false
+  isSyncing: false,
+  voiceTranscript: ""
 };
 
 const els = {};
@@ -784,38 +785,84 @@ function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, "&#39;");
 }
 
+async function submitPromptText(promptText) {
+  const prompt = String(promptText || "").trim();
+  if (!prompt) return;
+  els.promptInput.value = "";
+  appendMessage("user", prompt);
+  const reply = await generateAssistantReply(prompt);
+  appendMessage("ai", reply);
+}
+
 function initVoiceRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) return;
 
   const rec = new SpeechRecognition();
   rec.lang = "en-US";
-  rec.interimResults = false;
+  rec.interimResults = true;
+  rec.continuous = false;
 
   rec.onstart = () => {
     state.isListening = true;
-    els.recordingBar.classList.remove("hidden");
-    els.recordingStatusText.textContent = "Listening...";
-  };
-
-  rec.onresult = (event) => {
-    const transcript = event.results?.[0]?.[0]?.transcript || "";
-    if (transcript) {
-      els.promptInput.value = transcript;
-      els.promptInput.focus();
+    state.voiceTranscript = "";
+    els.recordingBar?.classList.remove("hidden");
+    if (els.recordingStatusText) {
+      els.recordingStatusText.textContent = "Listening... speak now, then tap Stop.";
     }
   };
 
-  rec.onerror = () => {
-    els.recordingStatusText.textContent = "Voice unavailable or mic blocked.";
+  rec.onresult = (event) => {
+    let combined = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      combined += `${event.results[i][0]?.transcript || ""} `;
+    }
+    const clean = combined.trim();
+    if (clean) {
+      state.voiceTranscript = clean;
+      if (els.promptInput) {
+        els.promptInput.value = clean;
+      }
+      if (els.recordingStatusText) {
+        els.recordingStatusText.textContent = `Heard: "${clean}"`;
+      }
+    }
   };
 
-  rec.onend = () => {
+  rec.onerror = (event) => {
+    const errCode = event?.error || "unknown";
     state.isListening = false;
-    els.recordingBar.classList.add("hidden");
+    els.recordingBar?.classList.add("hidden");
+    appendMessage("ai", `Voice transcription stopped due to browser speech error (${errCode}). Check microphone permission or type your note.`);
+  };
+
+  rec.onend = async () => {
+    const wasListening = state.isListening;
+    state.isListening = false;
+    els.recordingBar?.classList.add("hidden");
+    const finalText = (els.promptInput?.value || state.voiceTranscript || "").trim();
+    state.voiceTranscript = "";
+    if (wasListening && finalText) {
+      await submitPromptText(finalText);
+    }
   };
 
   state.recognition = rec;
+}
+
+function stopVoiceSession() {
+  state.isListening = false;
+  els.recordingBar?.classList.add("hidden");
+  try {
+    state.recognition?.stop();
+  } catch {
+    // Ignore if already stopped
+  }
+  const pendingText = (els.promptInput?.value || state.voiceTranscript || "").trim();
+  if (pendingText) {
+    state.voiceTranscript = "";
+    submitPromptText(pendingText);
+  }
 }
 
 function bindEvents() {
@@ -936,11 +983,7 @@ function bindEvents() {
     e.preventDefault();
     const prompt = els.promptInput.value.trim();
     if (!prompt) return;
-
-    els.promptInput.value = "";
-    appendMessage("user", prompt);
-    const reply = await generateAssistantReply(prompt);
-    appendMessage("ai", reply);
+    await submitPromptText(prompt);
   });
 
   els.voiceBtn?.addEventListener("click", () => {
@@ -949,15 +992,17 @@ function bindEvents() {
       return;
     }
     if (state.isListening) {
-      state.recognition.stop();
+      stopVoiceSession();
     } else {
-      state.recognition.start();
+      try {
+        state.recognition.start();
+      } catch {
+        stopVoiceSession();
+      }
     }
   });
 
-  els.stopVoiceBtn?.addEventListener("click", () => {
-    state.recognition?.stop();
-  });
+  els.stopVoiceBtn?.addEventListener("click", stopVoiceSession);
 
   els.stockForm?.addEventListener("submit", handleStockSubmit);
   els.cancelStockEditBtn?.addEventListener("click", resetStockForm);
