@@ -5,136 +5,123 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MARIA | Medical Audio Recognition, Interaction, and Archiving</title>
   <link rel="stylesheet" href="styles.css" />
+  <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
   <div class="app">
-    <!-- Left Sidebar -->
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-top">
-        <div class="brand">
-          <div class="logo-hex">M</div>
-          <div>
-            <div class="brand-title">MARIA</div>
-            <div class="brand-sub">O-Tech Clinical AI</div>
-          </div>
+      <div class="brand-box">
+        <div class="brand-mark">M</div>
+        <div>
+          <div class="brand-title">MARIA</div>
+          <div class="brand-sub">O-Tech Clinical AI</div>
         </div>
-        <button id="closeSidebarBtn" class="icon-btn mobile-only" aria-label="Close menu">&times;</button>
       </div>
 
-      <button id="newSessionBtn" class="primary-outline-btn">+ New Consultation</button>
-
-      <!-- Live AI Connection Status -->
-      <div class="card-block">
-        <div class="block-header">
-          <span class="block-label">AI Intelligence</span>
-          <span id="aiStatusDot" class="status-badge ready">Live AI Active</span>
+      <div class="panel-card" id="adminSyncCard">
+        <div class="panel-header-row">
+          <span class="panel-label">Admin & Sync</span>
+          <span class="status-badge" id="networkStatusBadge">Online</span>
         </div>
-        <p class="muted-small">
-          Powered by live medical reasoning + real-time voice transcription. Optional: add your own Gemini API key below for unlimited personal quota.
+        <div class="auth-status-text" id="adminAuthStatus">Signed out (Clinical Mode)</div>
+        <div class="queue-row">
+          <span>Sync Queue: <strong id="syncQueueCount">0 pending</strong></span>
+          <button type="button" class="mini-btn" id="flushQueueBtn">Sync Now</button>
+        </div>
+        <div class="auth-actions">
+          <button type="button" class="secondary-btn" id="openAdminLoginBtn">Admin Login</button>
+          <button type="button" class="secondary-btn hidden" id="openAdminPanelBtn">Admin Panel</button>
+          <button type="button" class="ghost-btn hidden" id="adminLogoutBtn">Sign Out</button>
+        </div>
+      </div>
+
+      <button type="button" class="primary-btn" id="newConsultationBtn">+ New Consultation</button>
+
+      <div class="panel-card">
+        <div class="panel-header-row">
+          <span class="panel-label">AI Intelligence</span>
+          <span class="status-badge live">Live AI Active</span>
+        </div>
+        <p class="panel-help">
+          Powered by live medical reasoning + voice interaction, pharmacy stock awareness, and hybrid online/offline syncing.
         </p>
-        <input type="password" id="customApiKey" class="input-field mt-6" placeholder="Optional Gemini API Key (AIza...)" autocomplete="off" />
+        <input
+          type="password"
+          id="geminiKeyInput"
+          class="text-input"
+          placeholder="Optional Gemini API Key (AIza...)"
+          autocomplete="off"
+        />
       </div>
 
-      <!-- Patient Context -->
-      <div class="card-block">
-        <div class="block-header">
-          <span class="block-label">Active Patient Context</span>
-        </div>
-        <input type="text" id="patientName" class="input-field mb-6" placeholder="Patient Name (e.g., Chanda Mwansa)" />
-        <div class="grid-2 mb-6">
-          <input type="number" id="patientAge" class="input-field" placeholder="Age" min="0" max="120" />
-          <select id="patientSex" class="input-field">
+      <div class="panel-card">
+        <div class="panel-label">Active Patient Context</div>
+        <input type="text" id="patientNameInput" class="text-input" placeholder="Patient Name (e.g., Chanda Mwansa)" />
+        <div class="row-2">
+          <input type="text" id="patientAgeInput" class="text-input" placeholder="Age" />
+          <select id="patientSexInput" class="text-input">
             <option value="Female">Female</option>
             <option value="Male">Male</option>
+            <option value="Other">Other</option>
           </select>
         </div>
-        <input type="text" id="patientVitals" class="input-field" placeholder="Vitals (e.g., Temp 38.8C, BP 120/80)" />
+        <input type="text" id="patientVitalsInput" class="text-input" placeholder="Vitals (e.g., Temp 38.8C, BP 120/80)" />
       </div>
 
-      <!-- Archived Consultations -->
-      <div class="card-block grow">
-        <div class="block-header">
-          <span class="block-label">Archived Sessions (<span id="archiveCount">0</span>)</span>
-          <button id="exportArchivesBtn" class="link-btn">Export JSON</button>
+      <div class="panel-card">
+        <div class="panel-header-row">
+          <span class="panel-label" id="archivedCountLabel">Archived Sessions (0)</span>
+          <button type="button" class="link-btn" id="exportJsonBtn">Export JSON</button>
         </div>
-        <div id="archiveList" class="archive-list"></div>
+        <div class="archive-list" id="archiveList"></div>
       </div>
     </aside>
 
-    <!-- Main Conversational AI Interface -->
     <main class="main-pane">
       <header class="topbar">
         <div class="topbar-left">
-          <button id="openSidebarBtn" class="icon-btn mobile-only" aria-label="Open menu">&#9776;</button>
+          <button type="button" class="icon-btn mobile-only" id="menuToggleBtn" aria-label="Toggle Menu">☰</button>
           <div>
-            <h1>MARIA</h1>
-            <span class="subtitle">Medical Audio Recognition, Interaction, and Archiving &bull; Strictly Medical AI</span>
+            <h1 class="page-title">MARIA</h1>
+            <p class="page-subtitle">Medical Audio Recognition, Interaction, and Archiving • O-Tech Clinical AI</p>
           </div>
         </div>
         <div class="topbar-actions">
-          <button id="transcribeModeBtn" class="pill-btn" title="Transcribe a doctor-patient consultation into a structured SOAP note">
+          <button type="button" class="pill-btn" id="transcribeModeBtn">
             SOAP Transcribe Mode: <strong id="soapModeState">Auto</strong>
           </button>
-          <button id="archiveBtn" class="save-btn">Archive Session</button>
+          <button type="button" class="save-btn" id="archiveBtn">Archive Session</button>
         </div>
       </header>
 
-      <!-- Chat Feed -->
-      <div id="chatFeed" class="chat-feed">
+      <section class="chat-feed" id="chatFeed">
         <div class="msg-row ai">
           <div class="avatar ai">M</div>
           <div class="msg-bubble">
-            <div class="msg-meta">MARIA &bull; Clinical AI Assistant</div>
+            <div class="msg-meta">MARIA • Clinical AI Assistant</div>
             <div class="msg-text">
-              <p>Hello. I am <strong>MARIA</strong>, your strictly medical AI clinical assistant.</p>
-              <p class="mt-6">Talk to me naturally just like any AI assistant, or tap the <strong>microphone button</strong> to transcribe a live doctor-patient consultation. I will analyze symptoms, assess triage urgency, suggest differentials and investigations, and structure clean <strong>SOAP notes</strong> for your patient archive.</p>
+              <p>Hello. I am <strong>MARIA</strong>, your clinical AI assistant for consultation support, SOAP structuring, and pharmacy stock checks.</p>
+              <p class="mt-6">Ask a medical or pharmacy stock question below, or use the <strong>microphone</strong> button to speak naturally.</p>
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      <!-- Bottom Input & Live Voice Bar -->
-      <div class="composer-area">
-        <div id="recordingBar" class="recording-bar hidden">
+      <footer class="composer-area">
+        <div class="recording-bar hidden" id="recordingBar">
           <span class="pulse-dot"></span>
-          <span id="recordingStatus">Listening live... speak consultation or clinical question</span>
-          <button type="button" id="stopRecBtn" class="stop-btn">Done Speaking</button>
+          <span id="recordingStatusText">Listening...</span>
+          <button type="button" class="mini-btn" id="stopVoiceBtn">Stop</button>
         </div>
-
-        <form id="composerForm" class="composer-form">
-          <button type="button" id="micBtn" class="mic-btn" title="Start Voice Transcription">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="23"/>
-            </svg>
-          </button>
-
-          <textarea
-            id="userInput"
-            rows="1"
-            placeholder="Ask a medical question, describe a patient case, or tap the mic to transcribe..."
-            required
-          ></textarea>
-
-          <button type="submit" id="sendBtn" class="send-btn" title="Send">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-              <line x1="22" y1="2" x2="11" y2="13"/>
-              <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-            </svg>
-          </button>
-        </form>
-        <div class="footer-note">
-          MARIA operates strictly within medical &amp; clinical domains. Always verify clinical decisions with a licensed practitioner.
-        </div>
-      </div>
-    </main>
-  </div>
-
-  <div id="toast" class="toast hidden"></div>
-
-  <script src="config.js"></script>
-  <script src="app.js"></script>
-</body>
-</html>
+        <form class="composer-form" id="composerForm">
+          <button type="button" class="icon-btn" id="voiceBtn" title="Voice Input">🎤</button>
+          <input
+            type="text"
+            id="promptInput"
+            class="composer-input"
+            placeholder="Ask a medical question, check pharmacy stock, or describe a patient case..."
+            autocomplete="off"
+          />
+          <button type="submit" class="send-btn" id="sendBtn">Send</button>
+        </form
