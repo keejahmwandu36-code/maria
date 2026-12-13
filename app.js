@@ -8,8 +8,8 @@ const CLINICAL_GUIDELINES = [
   {
     id: "febrile-illness",
     condition: "Acute Febrile Illness / Suspected Malaria",
-    keywords: ["fever", "chills", "sweating", "malaria", "rigors", "body ache", "temperature"],
-    symptoms: "Fever, chills, headache, myalgias, fatigue.",
+    keywords: ["fever", "chills", "sweating", "malaria", "rigors", "body ache", "temperature", "temp", "vomiting", "vomit", "appetite"],
+    symptoms: "Fever, chills, headache, myalgias, fatigue, vomiting, decreased appetite.",
     redFlags: "Altered consciousness, severe dehydration, persistent vomiting, respiratory distress, seizures, or bleeding.",
     differentials: "Malaria, viral upper respiratory infection, typhoid/enteric fever, urinary tract infection.",
     treatments: "Antipyretics (e.g., paracetamol per standard dosing) for fever/comfort; diagnostic testing (RDT/microscopy) and approved antimalarial therapy when confirmed; oral fluids.",
@@ -572,19 +572,25 @@ async function archiveCurrentSession() {
 }
 
 function isStockQuery(text) {
-  const lower = String(text || "").toLowerCase();
+  const lower = String(text || "").toLowerCase().trim();
+  if (!lower) return false;
+
+  // Explicit stock or inventory questions
   if (
-    /\b(stock|pharmacy|inventory|medications?|medication|drug|drugs|tablet|tablets|syrup|capsule|capsules|mg|ml|dispense|available|left)\b/.test(lower)
+    /\b(in stock|out of stock|pharmacy stock|stock check|check stock|inventory|do we have|got any|any .* left|what medications? do we have|what drugs? do we have|what of)\b/.test(lower)
   ) {
     return true;
   }
-  if (/\b(do we have|got any|any .* in stock|what of)\b/.test(lower)) {
-    return true;
-  }
+
+  // Matches a specific medication name in current pharmacy stock
   const words = lower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 3);
   return state.pharmacyStock.some((item) => {
-    const med = String(item.medication_name || "").toLowerCase();
-    return words.some((w) => med.includes(w));
+    const medWords = String(item.medication_name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4);
+    return medWords.some((mw) => words.includes(mw));
   });
 }
 
@@ -598,7 +604,7 @@ function buildStockReply(queryText) {
     "yes", "no", "ok", "okay", "please", "do", "we", "have", "any", "is", "are",
     "there", "in", "stock", "pharmacy", "inventory", "check", "what", "of",
     "medications", "medication", "drug", "drugs", "to", "the", "a", "an", "for",
-    "left", "available", "got", "me", "us"
+    "left", "available", "got", "me", "us", "out"
   ]);
   const terms = lower
     .replace(/[^a-z0-9\s]/g, " ")
@@ -612,12 +618,7 @@ function buildStockReply(queryText) {
     });
 
     if (matches.length === 0) {
-      return `I didn't find **${terms.join(", ")}** in current pharmacy stock. Available stock currently shows:\n${state.pharmacyStock
-        .map((item) => {
-          const st = getStockStatus(item);
-          return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
-        })
-        .join("\n")}`;
+      return `I didn't find **${terms.join(", ")}** in current pharmacy stock.`;
     }
 
     return `Matching pharmacy stock:\n${matches
@@ -634,6 +635,32 @@ function buildStockReply(queryText) {
   });
 
   return `Current pharmacy stock status:\n${lines.join("\n")}`;
+}
+
+function getSessionClinicalText(currentPrompt) {
+  const priorUserMessages = state.messages
+    .filter((m) => m.role === "user")
+    .map((m) => String(m.text || "").trim())
+    .filter((t) => !/^(make|generate|write|compile|draft)\s+(the\s+)?soap(\s+notes?)?$/i.test(t));
+
+  const combined = [...priorUserMessages, String(currentPrompt || "").trim()]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const cleanedForSubjective = combined
+    .replace(/\b(hi|hello|hey)\s+maria\b/gi, "")
+    .replace(/\bhow are you\b/gi, "")
+    .replace(/\b(i'?m alright|all right)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return cleanedForSubjective || combined;
+}
+
+function isSoapRequest(text) {
+  return /\b(soap|subjective|objective|assessment|plan)\b/i.test(String(text || ""));
 }
 
 function matchClinicalGuidelines(text) {
@@ -653,8 +680,8 @@ function matchClinicalGuidelines(text) {
 
 function looksLikeClinicalOrSoap(text) {
   const lower = String(text || "").toLowerCase();
-  if (/\b(soap|subjective|objective|assessment|plan|note)\b/.test(lower)) return true;
-  if (/\b(pain|fever|cough|headache|bp|vitals|temp|symptom|patient|diagnosis|dose|medication|rash|nausea|dizzy|wheeze|diarrhea|diarrhoea)\b/.test(lower)) return true;
+  if (isSoapRequest(lower)) return true;
+  if (/\b(pain|fever|cough|headache|bp|vitals|temp|symptom|patient|diagnosis|dose|rash|nausea|dizzy|wheeze|diarrhea|diarrhoea|vomit|vomiting|appetite|fatigue|malaria)\b/.test(lower)) return true;
   return false;
 }
 
@@ -666,38 +693,51 @@ function buildConversationalReply(prompt) {
   return `Got it—you said: "${prompt}". Ask me anything, check pharmacy stock, or share patient symptoms for clinical decision support or a SOAP note.`;
 }
 
-function buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines) {
-  const top = matchedGuidelines[0];
-  const stockSummary = state.pharmacyStock.length
-    ? state.pharmacyStock.map((s) => `${s.medication_name} (${s.quantity} ${s.unit || "units"})`).join(", ")
-    : "None loaded";
-
-  const soapBlock = state.soapAutoMode
-    ? `\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Consider **${top.condition}** (differentials: ${top.differentials})\n- **P:** ${top.treatments}`
-    : "";
-
-  return `**Assisted Clinical Guidance — ${top.condition}**\n- **Differentials to consider:** ${top.differentials}\n- **Standard treatment / medicine approaches:** ${top.treatments}\n- **Red flags to rule out:** ${top.redFlags}\n- **Precautions:** ${top.precautions}\n- **Current pharmacy stock snapshot:** ${stockSummary}${soapBlock}\n\n*Decision-support reference only; verify diagnosis, dosing, and dispensing with a qualified clinician or pharmacist.*`;
+function formatPatientObjective(patientSummary) {
+  const parts = [];
+  if (els.patientNameInput?.value.trim()) parts.push(`Patient: ${els.patientNameInput.value.trim()}`);
+  if (els.patientAgeInput?.value.trim()) parts.push(`Age: ${els.patientAgeInput.value.trim()}`);
+  if (els.patientSexInput?.value) parts.push(`Sex: ${els.patientSexInput.value}`);
+  if (els.patientVitalsInput?.value.trim()) parts.push(`Vitals: ${els.patientVitalsInput.value.trim()}`);
+  return parts.length ? parts.join(", ") : (patientSummary || "Vitals/context not entered");
 }
 
-async function generateAssistantReply(prompt) {
+function buildSoapNoteBlock(subjectiveText, objectiveText, matchedGuidelines) {
+  const top = matchedGuidelines[0];
+  const assessmentLine = top
+    ? `Suspected/consider **${top.condition}** (differentials: ${top.differentials})`
+    : "Clinical assessment pending further history, exam, and diagnostic tests.";
+  const planLine = top
+    ? `${top.treatments} Check red flags (${top.redFlags}) and precautions (${top.precautions}).`
+    : "Clarify symptom timeline, check red flags, and verify appropriate treatment options.";
+
+  return `**SOAP Note**\n- **S:** ${subjectiveText || "No subjective history recorded."}\n- **O:** ${objectiveText}\n- **A:** ${assessmentLine}\n- **P:** ${planLine}`;
+}
+
+function buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, forceSoap) {
+  const top = matchedGuidelines[0];
+  const objectiveText = formatPatientObjective(patientSummary);
+  const subjectiveText = getSessionClinicalText(prompt);
+
+  const soapBlock = (state.soapAutoMode || forceSoap)
+    ? `\n\n${buildSoapNoteBlock(subjectiveText, objectiveText, matchedGuidelines)}`
+    : "";
+
+  return `**Assisted Clinical Guidance — ${top.condition}**\n- **Differentials to consider:** ${top.differentials}\n- **Standard treatment / medicine approaches:** ${top.treatments}\n- **Red flags to rule out:** ${top.redFlags}\n- **Precautions:** ${top.precautions}${soapBlock}\n\n*Decision-support reference only; verify diagnosis, dosing, and dispensing with a qualified clinician or pharmacist.*`;
+}
+
+async function generateAssistantReply(prompt, options = {}) {
+  const fromVoiceStop = Boolean(options.fromVoiceStop);
+
   if (isStockQuery(prompt)) {
     return buildStockReply(prompt);
   }
 
-  const matchedGuidelines = matchClinicalGuidelines(prompt);
+  const wantsSoap = isSoapRequest(prompt) || (fromVoiceStop && state.soapAutoMode);
+  const clinicalSourceText = wantsSoap ? getSessionClinicalText(prompt) : prompt;
+  const matchedGuidelines = matchClinicalGuidelines(clinicalSourceText);
   const apiKey = (els.geminiKeyInput?.value || "").trim() || localStorage.getItem(GEMINI_KEY_STORAGE) || "";
-  const patientSummary = [
-    els.patientNameInput.value.trim() ? `Patient: ${els.patientNameInput.value.trim()}` : "",
-    els.patientAgeInput.value.trim() ? `Age: ${els.patientAgeInput.value.trim()}` : "",
-    els.patientSexInput.value ? `Sex: ${els.patientSexInput.value}` : "",
-    els.patientVitalsInput.value.trim() ? `Vitals: ${els.patientVitalsInput.value.trim()}` : ""
-  ]
-    .filter(Boolean)
-    .join(", ");
-
-  const stockContext = state.pharmacyStock
-    .map((s) => `${s.medication_name}: ${s.quantity} ${s.unit || "units"}`)
-    .join("; ");
+  const patientSummary = formatPatientObjective("");
 
   const guidelineContext = matchedGuidelines
     .map(
@@ -718,7 +758,7 @@ async function generateAssistantReply(prompt) {
               {
                 parts: [
                   {
-                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only include a SOAP note if requested or if patient symptoms/vitals are documented and SOAP mode is Auto. Approved guidelines: ${guidelineContext || "General primary care principles"}. Patient context: ${patientSummary || "None"}. Pharmacy stock: ${stockContext || "None"}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
+                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only mention pharmacy stock if the user asks about stock or a medication. Compile a clean SOAP note when requested, when voice recording stops with SOAP mode Auto, or when patient symptoms/vitals are documented with SOAP mode Auto. Approved guidelines: ${guidelineContext || "General primary care principles"}. Session clinical summary: ${clinicalSourceText || "None"}. Patient context: ${patientSummary}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
                   }
                 ]
               }
@@ -735,11 +775,11 @@ async function generateAssistantReply(prompt) {
   }
 
   if (matchedGuidelines.length > 0) {
-    return buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines);
+    return buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, wantsSoap);
   }
 
-  if (state.soapAutoMode && looksLikeClinicalOrSoap(prompt)) {
-    return `Here is a draft SOAP note based on what you shared:\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Clinical assessment pending verification.\n- **P:** Clarify symptom history, check red flags, and verify medication availability.`;
+  if (wantsSoap || (state.soapAutoMode && looksLikeClinicalOrSoap(clinicalSourceText))) {
+    return `Here is a compiled SOAP note based on the consultation:\n\n${buildSoapNoteBlock(getSessionClinicalText(prompt), patientSummary, [])}`;
   }
 
   return buildConversationalReply(prompt);
@@ -787,12 +827,12 @@ function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, "&#39;");
 }
 
-async function submitPromptText(promptText) {
+async function submitPromptText(promptText, options = {}) {
   const prompt = String(promptText || "").trim();
   if (!prompt) return;
   els.promptInput.value = "";
   appendMessage("user", prompt);
-  const reply = await generateAssistantReply(prompt);
+  const reply = await generateAssistantReply(prompt, options);
   appendMessage("ai", reply);
 }
 
@@ -902,7 +942,7 @@ function stopVoiceSession() {
   state.voiceFinalTranscript = "";
   state.voiceInterimTranscript = "";
   if (finalText) {
-    submitPromptText(finalText);
+    submitPromptText(finalText, { fromVoiceStop: true });
   }
 }
 
