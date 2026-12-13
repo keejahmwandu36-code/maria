@@ -516,17 +516,44 @@ async function archiveCurrentSession() {
 }
 
 function buildStockReply(queryText) {
-  const lower = queryText.toLowerCase();
+  const lower = String(queryText || "").toLowerCase();
   if (!state.pharmacyStock.length) {
     return "No pharmacy stock records are loaded right now. Sign in as Admin to add stock items.";
   }
 
-  const matched = state.pharmacyStock.filter((item) =>
-    lower.includes(String(item.medication_name || "").toLowerCase().split(" ")[0])
-  );
-  const list = matched.length ? matched : state.pharmacyStock;
+  const stopWords = new Set([
+    "do", "we", "have", "any", "is", "are", "there", "in", "stock",
+    "pharmacy", "check", "what", "medications", "medication", "to", "the", "a", "an", "for"
+  ]);
+  const terms = lower
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stopWords.has(w));
 
-  const lines = list.map((item) => {
+  if (terms.length > 0) {
+    const matches = state.pharmacyStock.filter((item) => {
+      const med = String(item.medication_name || "").toLowerCase();
+      return terms.some((t) => med.includes(t));
+    });
+
+    if (matches.length === 0) {
+      return `I didn't find **${terms.join(", ")}** in current pharmacy stock. Available stock currently shows:\n${state.pharmacyStock
+        .map((item) => {
+          const st = getStockStatus(item);
+          return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
+        })
+        .join("\n")}`;
+    }
+
+    return `Matching pharmacy stock:\n${matches
+      .map((item) => {
+        const st = getStockStatus(item);
+        return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
+      })
+      .join("\n")}`;
+  }
+
+  const lines = state.pharmacyStock.map((item) => {
     const st = getStockStatus(item);
     return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
   });
@@ -556,6 +583,7 @@ async function generateAssistantReply(prompt) {
     lower.includes("pharmacy") ||
     lower.includes("in stock") ||
     lower.includes("amoxicillin") ||
+    lower.includes("amoxillin") ||
     lower.includes("paracetamol")
   ) {
     return buildStockReply(prompt);
