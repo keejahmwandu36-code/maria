@@ -575,9 +575,546 @@ function isStockQuery(text) {
   const lower = String(text || "").toLowerCase().trim();
   if (!lower) return false;
 
-  // Explicit stock or inventory questions
+  // Never treat long consultation transcripts as a stock query
+  const wordCount = lower.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 14 && !/\b(in stock|pharmacy stock|check stock|inventory|do we have)\b/.test(lower)) {
+    return false;
+  }
+
   if (
     /\b(in stock|out of stock|pharmacy stock|stock check|check stock|inventory|do we have|got any|any .* left|what medications? do we have|what drugs? do we have|what of)\b/.test(lower)
+  ) {
+    return true;
+  }
+
+  const words = lower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4);
+  return state.pharmacyStock.some((item) => {
+    const medWords = String(item.medication_name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 5);
+    return medWords.some((mw) => words.includes(mw));
+  });
+}
+
+function buildStockReply(queryText) {
+  const lower = String(queryText || "").toLowerCase();
+  if (!state.pharmacyStock.length) {
+    return "No pharmacy stock records are loaded right now. Sign in as Admin to add stock items.";
+  }
+
+  const stopWords = new Set([
+    "yes", "no", "ok", "okay", "please", "do", "we", "have", "any", "is", "are",
+    "there", "in", "stock", "pharmacy", "inventory", "check", "what", "of",
+    "medications", "medication", "drug", "drugs", "to", "the", "a", "an", "for",
+    "left", "available", "got", "me", "us", "out"
+  ]);
+  const terms = lower
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stopWords.has(w));
+
+  if (terms.length > 0 && terms.length <= 4) {
+    const matches = state.pharmacyStock.filter((item) => {
+      const med = String(item.medication_name || "").toLowerCase();
+      return terms.some((t) => med.includes(t));
+    });
+
+    if (matches.length === 0) {
+      return `I didn't find **${terms.join(", ")}** in current pharmacy stock.`;
+    }
+
+    return `Matching pharmacy stock:\n${matches
+      .map((item) => {
+        const st = getStockStatus(item);
+        return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
+      })
+      .join("\n")}`;
+  }
+
+  const lines = state.pharmacyStock.map((item) => {
+    const st = getStockStatus(item);
+    return `- **${item.medication_name}**: ${item.quantity} ${item.unit || "units"} (${st.label})`;
+  });
+
+  return `Current pharmacy stock status:\n${lines.join("\n")}`;
+}
+
+function getSessionClinicalText(currentPrompt) {
+  const priorUserMessages = state.messages
+    .filter((m) => m.role === "user")
+    .map((m) => String(m.text || "").trim())
+    .filter((t) => !/^(make|generate|write|compile|draft)\s+(the\s+)?soap(\s+notes?)?$/i.test(t));
+
+  const combined = [...priorUserMessages, String(currentPrompt || "").trim()]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const cleanedForSubjective = combined
+    .replace(/\b(hi|hello|hey)\s+maria\b/gi, "")
+    .replace(/\bhow are you\b/gi, "")
+    .replace(/\b(i'?m alright|all right)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return cleanedForSubjective || combined;
+}
+
+function isSoapRequest(text) {
+  return /\b(soap|subjective|objective|assessment|plan)\b/i.test(String(text || ""));
+}
+
+function matchClinicalGuidelines(text) {
+  const lower = String(text || "").toLowerCase();
+  const scored = CLINICAL_GUIDELINES.map((g) => {
+    let score = 0;
+    for (const kw of g.keywords) {
+      if (lower.includes(kw)) score += 1;
+    }
+    return { g, score };
+  })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return scored.slice(0, 2).map((x) => x.g);
+}
+
+function looksLikeClinicalOrSoap(text) {
+  const lower = String(text || "").toLowerCase();
+  if (isSoapRequest(lower)) return true;
+  if (/\b(pain|fever|cough|headache|bp|vitals|temp|symptom|patient|diagnosis|dose|rash|nausea|dizzy|wheeze|diarrhea|diarrhoea|vomit|vomiting|appetite|fatigue|malaria)\b/.test(lower)) return true;
+  return false;
+}
+
+function buildConversationalReply(prompt) {
+  const lower = String(prompt || "").trim().toLowerCase();
+  if (/^(hi|hey|hello|yo|sup|good morning|good afternoon|good evening)\b/.test(lower)) {
+    return "Hey! I'm **MARIA**. How can I help you today—chatting, checking pharmacy stock, assisting with clinical guidelines, or drafting a SOAP note?";
+  }
+  return `Got it—you said: "${prompt}". Ask me anything, check pharmacy stock, or share patient symptoms for clinical decision support or a SOAP note.`;
+}
+
+function formatPatientObjective(patientSummary) {
+  const parts = [];
+  if (els.patientNameInput?.value.trim()) parts.push(`Patient: ${els.patientNameInput.value.trim()}`);
+  if (els.patientAgeInput?.value.trim()) parts.push(`Age: ${els.patientAgeInput.value.trim()}`);
+  if (els.patientSexInput?.value) parts.push(`Sex: ${els.patientSexInput.value}`);
+  if (els.patientVitalsInput?.value.trim()) parts.push(`Vitals: ${els.patientVitalsInput.value.trim()}`);
+  return parts.length ? parts.join(", ") : (patientSummary || "Vitals/context not entered");
+}
+
+function buildSoapNoteBlock(subjectiveText, objectiveText, matchedGuidelines) {
+  const top = matchedGuidelines[0];
+  const assessmentLine = top
+    ? `Suspected/consider **${top.condition}** (differentials: ${top.differentials})`
+    : "Clinical assessment pending further history, exam, and diagnostic tests.";
+  const planLine = top
+    ? `${top.treatments} Check red flags (${top.redFlags}) and precautions (${top.precautions}).`
+    : "Clarify symptom timeline, check red flags, and verify appropriate treatment options.";
+
+  return `**SOAP Note**\n- **S:** ${subjectiveText || "No subjective history recorded."}\n- **O:** ${objectiveText}\n- **A:** ${assessmentLine}\n- **P:** ${planLine}`;
+}
+
+function buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, forceSoap) {
+  const top = matchedGuidelines[0];
+  const objectiveText = formatPatientObjective(patientSummary);
+  const subjectiveText = getSessionClinicalText(prompt);
+
+  const soapBlock = (state.soapAutoMode || forceSoap)
+    ? `\n\n${buildSoapNoteBlock(subjectiveText, objectiveText, matchedGuidelines)}`
+    : "";
+
+  return `**Assisted Clinical Guidance — ${top.condition}**\n- **Differentials to consider:** ${top.differentials}\n- **Standard treatment / medicine approaches:** ${top.treatments}\n- **Red flags to rule out:** ${top.redFlags}\n- **Precautions:** ${top.precautions}${soapBlock}\n\n*Decision-support reference only; verify diagnosis, dosing, and dispensing with a qualified clinician or pharmacist.*`;
+}
+
+async function generateAssistantReply(prompt, options = {}) {
+  const fromVoiceStop = Boolean(options.fromVoiceStop);
+
+  if (!fromVoiceStop && isStockQuery(prompt)) {
+    return buildStockReply(prompt);
+  }
+
+  const wantsSoap = isSoapRequest(prompt) || (fromVoiceStop && state.soapAutoMode);
+  const clinicalSourceText = wantsSoap ? getSessionClinicalText(prompt) : prompt;
+  const matchedGuidelines = matchClinicalGuidelines(clinicalSourceText);
+  const apiKey = (els.geminiKeyInput?.value || "").trim() || localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+  const patientSummary = formatPatientObjective("");
+
+  const guidelineContext = matchedGuidelines
+    .map(
+      (g) =>
+        `[${g.condition}] Differentials: ${g.differentials}. Treatments: ${g.treatments}. Red flags: ${g.redFlags}. Precautions: ${g.precautions}.`
+    )
+    .join(" ");
+
+  if (apiKey && navigator.onLine) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only mention pharmacy stock if the user asks about stock or a medication. Compile a clean SOAP note when requested, when voice recording stops with SOAP mode Auto, or when patient symptoms/vitals are documented with SOAP mode Auto. Approved guidelines: ${guidelineContext || "General primary care principles"}. Session clinical summary: ${clinicalSourceText || "None"}. Patient context: ${patientSummary}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
+                  }
+                ]
+              }
+            ]
+          })
+        }
+      );
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (text) return text;
+    } catch {
+      // Fall back to local guideline or conversational response
+    }
+  }
+
+  if (matchedGuidelines.length > 0) {
+    return buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, wantsSoap);
+  }
+
+  if (wantsSoap || (state.soapAutoMode && looksLikeClinicalOrSoap(clinicalSourceText))) {
+    return `Here is a compiled SOAP note based on the consultation:\n\n${buildSoapNoteBlock(getSessionClinicalText(prompt), patientSummary, [])}`;
+  }
+
+  return buildConversationalReply(prompt);
+}
+
+function renderChatFeed() {
+  if (!els.chatFeed || !state.messages.length) return;
+  els.chatFeed.innerHTML = state.messages
+    .map((m) => {
+      const isUser = m.role === "user";
+      return `
+        <div class="msg-row ${isUser ? "user" : "ai"}">
+          <div class="avatar ${isUser ? "user" : "ai"}">${isUser ? "U" : "M"}</div>
+          <div class="msg-bubble">
+            <div class="msg-meta">${isUser ? "Clinician" : "MARIA &bull; Clinical AI Assistant"}</div>
+            <div class="msg-text">${formatSimpleMarkdown(m.text)}</div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+  els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
+}
+
+function appendMessage(role, text) {
+  state.messages.push({ role, text, timestamp: new Date().toISOString() });
+  renderChatFeed();
+}
+
+function formatSimpleMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\n/g, "<br>");
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function escapeAttr(str) {
+  return escapeHtml(str).replace(/'/g, "&#39;");
+}
+
+async function submitPromptText(promptText, options = {}) {
+  const prompt = String(promptText || "").trim();
+  if (!prompt) return;
+  els.promptInput.value = "";
+  appendMessage("user", prompt);
+  const reply = await generateAssistantReply(prompt, options);
+  appendMessage("ai", reply);
+}
+
+function getCombinedVoiceText() {
+  return `${state.voiceFinalTranscript} ${state.voiceInterimTranscript}`.replace(/\s+/g, " ").trim();
+}
+
+function initVoiceRecognition() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) return;
+
+  const rec = new SpeechRecognition();
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = true;
+
+  rec.onstart = () => {
+    state.isListening = true;
+    els.recordingBar?.classList.remove("hidden");
+    if (els.recordingStatusText) {
+      els.recordingStatusText.textContent = "Recording session... speak freely, tap Stop when finished.";
+    }
+  };
+
+  rec.onresult = (event) => {
+    let finalChunk = "";
+    let interimChunk = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const piece = event.results[i][0]?.transcript || "";
+      if (event.results[i].isFinal) {
+        finalChunk += `${piece} `;
+      } else {
+        interimChunk += `${piece} `;
+      }
+    }
+
+    if (finalChunk.trim()) {
+      state.voiceFinalTranscript = `${state.voiceFinalTranscript} ${finalChunk.trim()}`.trim();
+    }
+    state.voiceInterimTranscript = interimChunk.trim();
+
+    const combined = getCombinedVoiceText();
+    if (combined) {
+      if (els.promptInput) {
+        els.promptInput.value = combined;
+      }
+      if (els.recordingStatusText) {
+        els.recordingStatusText.textContent = `Session transcript: "${combined}"`;
+      }
+    }
+  };
+
+  rec.onerror = (event) => {
+    const errCode = event?.error || "unknown";
+    if (errCode === "no-speech" && state.isListening && !state.voiceManualStop) {
+      return;
+    }
+    state.isListening = false;
+    state.voiceManualStop = true;
+    els.recordingBar?.classList.add("hidden");
+    appendMessage("ai", `Voice transcription stopped due to browser speech error (${errCode}). Check microphone permission or type your note.`);
+  };
+
+  rec.onend = () => {
+    if (state.isListening && !state.voiceManualStop) {
+      try {
+        rec.start();
+        return;
+      } catch {
+        // Fall through to stopped state
+      }
+    }
+
+    state.isListening = false;
+    els.recordingBar?.classList.add("hidden");
+  };
+
+  state.recognition = rec;
+}
+
+function startVoiceSession() {
+  if (!state.recognition) {
+    appendMessage("ai", "Speech recognition is not supported in this browser; please type your prompt.");
+    return;
+  }
+  state.voiceManualStop = false;
+  state.voiceFinalTranscript = "";
+  state.voiceInterimTranscript = "";
+  try {
+    state.recognition.start();
+  } catch {
+    // Already started
+  }
+}
+
+function stopVoiceSession() {
+  state.voiceManualStop = true;
+  state.isListening = false;
+  els.recordingBar?.classList.add("hidden");
+  try {
+    state.recognition?.stop();
+  } catch {
+    // Ignore if already stopped
+  }
+
+  const finalText = (els.promptInput?.value || getCombinedVoiceText() || "").trim();
+  state.voiceFinalTranscript = "";
+  state.voiceInterimTranscript = "";
+  if (finalText) {
+    submitPromptText(finalText, { fromVoiceStop: true });
+  }
+}
+
+function bindEvents() {
+  els.menuToggleBtn?.addEventListener("click", () => {
+    els.sidebar?.classList.toggle("open");
+  });
+
+  els.adminMenuToggleBtn?.addEventListener("click", () => {
+    els.sidebar?.classList.toggle("open");
+  });
+
+  window.addEventListener("online", async () => {
+    updateQueueUI();
+    await flushSyncQueue();
+  });
+
+  window.addEventListener("offline", () => {
+    updateQueueUI();
+  });
+
+  els.flushQueueBtn?.addEventListener("click", flushSyncQueue);
+
+  els.geminiKeyInput?.addEventListener("change", () => {
+    localStorage.setItem(GEMINI_KEY_STORAGE, els.geminiKeyInput.value.trim());
+  });
+
+  els.portalLoginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.loginErrorBox.classList.add("hidden");
+
+    if (!state.supabase) {
+      els.loginErrorBox.textContent = "Supabase client failed to initialize.";
+      els.loginErrorBox.classList.remove("hidden");
+      return;
+    }
+
+    const email = els.loginEmailInput.value.trim();
+    const password = els.loginPasswordInput.value;
+    els.loginSubmitBtn.disabled = true;
+    els.loginSubmitBtn.textContent = "Signing in...";
+
+    const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
+    els.loginSubmitBtn.disabled = false;
+    els.loginSubmitBtn.textContent = "Sign In to MARIA";
+
+    if (error) {
+      els.loginErrorBox.textContent = error.message;
+      els.loginErrorBox.classList.remove("hidden");
+      return;
+    }
+
+    state.session = data.session;
+    await resolveUserRole();
+    applyRoleAndView();
+    els.portalLoginForm.reset();
+    await syncRemoteData();
+  });
+
+  els.logoutBtn?.addEventListener("click", async () => {
+    if (state.supabase) {
+      await state.supabase.auth.signOut();
+    }
+    state.session = null;
+    state.profile = null;
+    state.role = "clinician";
+    state.activeView = "clinical";
+    applyRoleAndView();
+  });
+
+  els.switchToAdminBtn?.addEventListener("click", async () => {
+    if (normalizeRole(state.role) !== "admin") return;
+    state.activeView = "admin";
+    applyRoleAndView();
+    await syncRemoteData();
+  });
+
+  els.switchToClinicalBtn?.addEventListener("click", () => {
+    state.activeView = "clinical";
+    applyRoleAndView();
+  });
+
+  els.refreshAdminDataBtn?.addEventListener("click", syncRemoteData);
+
+  els.transcribeModeBtn?.addEventListener("click", () => {
+    state.soapAutoMode = !state.soapAutoMode;
+    els.soapModeState.textContent = state.soapAutoMode ? "Auto" : "Manual";
+  });
+
+  els.newConsultationBtn?.addEventListener("click", () => {
+    state.messages = [];
+    els.patientNameInput.value = "";
+    els.patientAgeInput.value = "";
+    els.patientVitalsInput.value = "";
+    els.chatFeed.innerHTML = `
+      <div class="msg-row ai">
+        <div class="avatar ai">M</div>
+        <div class="msg-bubble">
+          <div class="msg-meta">MARIA &bull; Clinical AI Assistant</div>
+          <div class="msg-text"><p>Started a fresh consultation. Enter patient context or ask a clinical question.</p></div>
+        </div>
+      </div>
+    `;
+  });
+
+  els.archiveBtn?.addEventListener("click", archiveCurrentSession);
+
+  els.exportJsonBtn?.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(state.archivedSessions, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "maria-archived-sessions.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  els.composerForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const prompt = els.promptInput.value.trim();
+    if (!prompt) return;
+    await submitPromptText(prompt);
+  });
+
+  els.voiceBtn?.addEventListener("click", () => {
+    if (state.isListening) {
+      stopVoiceSession();
+    } else {
+      startVoiceSession();
+    }
+  });
+
+  els.stopVoiceBtn?.addEventListener("click", stopVoiceSession);
+
+  els.stockForm?.addEventListener("submit", handleStockSubmit);
+  els.cancelStockEditBtn?.addEventListener("click", resetStockForm);
+}
+
+async function boot() {
+  cacheElements();
+  loadLocalData();
+  initSupabase();
+  initVoiceRecognition();
+  bindEvents();
+  updateQueueUI();
+  renderStockTable();
+  renderArchiveSidebar();
+  renderAdminArchiveViewer();
+
+  if (state.supabase) {
+    const { data } = await state.supabase.auth.getSession();
+    state.session = data?.session || null;
+    if (state.session) {
+      await resolveUserRole();
+    }
+  }
+
+  applyRoleAndView();
+
+  if (state.session && navigator.onLine && state.supabase) {
+    await syncRemoteData();
+    if (state.syncQueue.length > 0) {
+      await flushSyncQueue();
+    }
+  }
+}
+
+boot();tions? do we have|what drugs? do we have|what of)\b/.test(lower)
   ) {
     return true;
   }
