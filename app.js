@@ -70,8 +70,10 @@ const state = {
   syncQueue: [],
   recognition: null,
   isListening: false,
+  voiceManualStop: false,
   isSyncing: false,
-  voiceTranscript: ""
+  voiceFinalTranscript: "",
+  voiceInterimTranscript: ""
 };
 
 const els = {};
@@ -794,6 +796,10 @@ async function submitPromptText(promptText) {
   appendMessage("ai", reply);
 }
 
+function getCombinedVoiceText() {
+  return `${state.voiceFinalTranscript} ${state.voiceInterimTranscript}`.replace(/\s+/g, " ").trim();
+}
+
 function initVoiceRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) return;
@@ -801,56 +807,89 @@ function initVoiceRecognition() {
   const rec = new SpeechRecognition();
   rec.lang = "en-US";
   rec.interimResults = true;
-  rec.continuous = false;
+  rec.continuous = true;
 
   rec.onstart = () => {
     state.isListening = true;
-    state.voiceTranscript = "";
     els.recordingBar?.classList.remove("hidden");
     if (els.recordingStatusText) {
-      els.recordingStatusText.textContent = "Listening... speak now, then tap Stop.";
+      els.recordingStatusText.textContent = "Recording session... speak freely, tap Stop when finished.";
     }
   };
 
   rec.onresult = (event) => {
-    let combined = "";
-    for (let i = 0; i < event.results.length; i += 1) {
-      combined += `${event.results[i][0]?.transcript || ""} `;
+    let finalChunk = "";
+    let interimChunk = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const piece = event.results[i][0]?.transcript || "";
+      if (event.results[i].isFinal) {
+        finalChunk += `${piece} `;
+      } else {
+        interimChunk += `${piece} `;
+      }
     }
-    const clean = combined.trim();
-    if (clean) {
-      state.voiceTranscript = clean;
+
+    if (finalChunk.trim()) {
+      state.voiceFinalTranscript = `${state.voiceFinalTranscript} ${finalChunk.trim()}`.trim();
+    }
+    state.voiceInterimTranscript = interimChunk.trim();
+
+    const combined = getCombinedVoiceText();
+    if (combined) {
       if (els.promptInput) {
-        els.promptInput.value = clean;
+        els.promptInput.value = combined;
       }
       if (els.recordingStatusText) {
-        els.recordingStatusText.textContent = `Heard: "${clean}"`;
+        els.recordingStatusText.textContent = `Session transcript: "${combined}"`;
       }
     }
   };
 
   rec.onerror = (event) => {
     const errCode = event?.error || "unknown";
+    if (errCode === "no-speech" && state.isListening && !state.voiceManualStop) {
+      return;
+    }
     state.isListening = false;
+    state.voiceManualStop = true;
     els.recordingBar?.classList.add("hidden");
     appendMessage("ai", `Voice transcription stopped due to browser speech error (${errCode}). Check microphone permission or type your note.`);
   };
 
-  rec.onend = async () => {
-    const wasListening = state.isListening;
+  rec.onend = () => {
+    if (state.isListening && !state.voiceManualStop) {
+      try {
+        rec.start();
+        return;
+      } catch {
+        // Fall through to stopped state
+      }
+    }
+
     state.isListening = false;
     els.recordingBar?.classList.add("hidden");
-    const finalText = (els.promptInput?.value || state.voiceTranscript || "").trim();
-    state.voiceTranscript = "";
-    if (wasListening && finalText) {
-      await submitPromptText(finalText);
-    }
   };
 
   state.recognition = rec;
 }
 
+function startVoiceSession() {
+  if (!state.recognition) {
+    appendMessage("ai", "Speech recognition is not supported in this browser; please type your prompt.");
+    return;
+  }
+  state.voiceManualStop = false;
+  state.voiceFinalTranscript = "";
+  state.voiceInterimTranscript = "";
+  try {
+    state.recognition.start();
+  } catch {
+    // Already started
+  }
+}
+
 function stopVoiceSession() {
+  state.voiceManualStop = true;
   state.isListening = false;
   els.recordingBar?.classList.add("hidden");
   try {
@@ -858,10 +897,12 @@ function stopVoiceSession() {
   } catch {
     // Ignore if already stopped
   }
-  const pendingText = (els.promptInput?.value || state.voiceTranscript || "").trim();
-  if (pendingText) {
-    state.voiceTranscript = "";
-    submitPromptText(pendingText);
+
+  const finalText = (els.promptInput?.value || getCombinedVoiceText() || "").trim();
+  state.voiceFinalTranscript = "";
+  state.voiceInterimTranscript = "";
+  if (finalText) {
+    submitPromptText(finalText);
   }
 }
 
@@ -987,18 +1028,10 @@ function bindEvents() {
   });
 
   els.voiceBtn?.addEventListener("click", () => {
-    if (!state.recognition) {
-      appendMessage("ai", "Speech recognition is not supported in this browser; please type your prompt.");
-      return;
-    }
     if (state.isListening) {
       stopVoiceSession();
     } else {
-      try {
-        state.recognition.start();
-      } catch {
-        stopVoiceSession();
-      }
+      startVoiceSession();
     }
   });
 
