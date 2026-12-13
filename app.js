@@ -4,6 +4,59 @@ const STOCK_CACHE_KEY = "maria_pharmacy_stock_v1";
 const GEMINI_KEY_STORAGE = "maria_gemini_api_key_v1";
 const ALLOWED_ROLES = new Set(["admin", "doctor", "clinician", "pharmacist"]);
 
+const CLINICAL_GUIDELINES = [
+  {
+    id: "febrile-illness",
+    condition: "Acute Febrile Illness / Suspected Malaria",
+    keywords: ["fever", "chills", "sweating", "malaria", "rigors", "body ache", "temperature"],
+    symptoms: "Fever, chills, headache, myalgias, fatigue.",
+    redFlags: "Altered consciousness, severe dehydration, persistent vomiting, respiratory distress, seizures, or bleeding.",
+    differentials: "Malaria, viral upper respiratory infection, typhoid/enteric fever, urinary tract infection.",
+    treatments: "Antipyretics (e.g., paracetamol per standard dosing) for fever/comfort; diagnostic testing (RDT/microscopy) and approved antimalarial therapy when confirmed; oral fluids.",
+    precautions: "Verify diagnostic test results before antimicrobials where indicated; check age, weight, pregnancy status, and hepatic/renal function."
+  },
+  {
+    id: "uri-respiratory",
+    condition: "Acute Upper Respiratory Tract Infection / Cough",
+    keywords: ["cough", "sore throat", "runny nose", "congestion", "sneezing", "cold", "throat"],
+    symptoms: "Cough, nasal congestion, sore throat, low-grade fever, mild malaise.",
+    redFlags: "Fast/laboured breathing, chest pain, oxygen desaturation, stridor, high persistent fever, or inability to keep fluids down.",
+    differentials: "Viral URI, acute pharyngitis, acute bronchitis, asthma exacerbation, pneumonia.",
+    treatments: "Supportive care (hydration, rest, saline/warm fluids), analgesics/antipyretics (paracetamol or NSAIDs if appropriate); reserve antibiotics for confirmed bacterial indications per standard guidelines.",
+    precautions: "Avoid routine antibiotics for uncomplicated viral colds to prevent antimicrobial resistance; check NSAID precautions in asthma, ulcers, or renal impairment."
+  },
+  {
+    id: "asthma-wheeze",
+    condition: "Asthma / Recurrent Wheeze & Bronchospasm",
+    keywords: ["wheeze", "wheezing", "shortness of breath", "breathless", "asthma", "inhaler", "chest tightness"],
+    symptoms: "Episodic wheezing, shortness of breath, chest tightness, cough worse at night or with triggers/exertion.",
+    redFlags: "Severe breathlessness, speaking in single words, silent chest, marked cyanosis, or poor response to reliever therapy.",
+    differentials: "Asthma, acute respiratory infection/bronchitis, COPD, cardiac dyspnoea.",
+    treatments: "Short-acting bronchodilator reliever for acute symptoms and inhaled corticosteroid (ICS)-based controller therapy for ongoing control per clinical guidelines.",
+    precautions: "Assess inhaler technique, trigger avoidance, and red flags for urgent escalation."
+  },
+  {
+    id: "acute-diarrhoea",
+    condition: "Acute Diarrhoea / Gastroenteritis",
+    keywords: ["diarrhea", "diarrhoea", "loose stool", "watery stool", "vomiting", "stomach", "nausea", "dehydration"],
+    symptoms: "Increased frequency of loose/watery stools, abdominal cramping, nausea or vomiting.",
+    redFlags: "Signs of severe dehydration (lethargy, sunken eyes, very poor skin turgor, inability to drink), bloody stools, or high fever.",
+    differentials: "Viral or bacterial gastroenteritis, foodborne illness, medication side effect.",
+    treatments: "Oral rehydration salts (ORS) and continued feeding/hydration; zinc supplementation in children where indicated; targeted antimicrobials only when clinically indicated (e.g., dysentery/specific criteria).",
+    precautions: "Reassess hydration status closely in children and older adults."
+  },
+  {
+    id: "headache-pain",
+    condition: "Headache / Mild-to-Moderate Pain",
+    keywords: ["headache", "migraine", "pain", "ache", "toothache", "body pain"],
+    symptoms: "Head or somatic pain of varying intensity and duration.",
+    redFlags: "Sudden 'thunderclap' onset, fever with neck stiffness, confusion/focal neurological signs, head trauma, or vision changes.",
+    differentials: "Tension-type headache, migraine, viral/sinus headache, dehydration, hypertension.",
+    treatments: "Non-opioid analgesics (such as paracetamol, ibuprofen, or aspirin per WHO EML and patient suitability), hydration, rest, and addressing underlying triggers.",
+    precautions: "Screen for medication overuse, pregnancy/age restrictions, GI bleeding risk, and red-flag neurological symptoms."
+  }
+];
+
 const state = {
   supabase: null,
   session: null,
@@ -472,7 +525,7 @@ function renderAdminArchiveViewer() {
             <strong>${escapeHtml(s.patient_name || "Unnamed Patient")}</strong>
             <span class="sub-muted">${escapeHtml(dateStr)}</span>
           </div>
-          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} &bull; Sex: ${escapeHtml(s.patient_sex || "-")} &bull; Vitals: ${escapeHtml(s.vitals || "-")}</div>
+          <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} • Sex: ${escapeHtml(s.patient_sex || "-")} • Vitals: ${escapeHtml(s.vitals || "-")}</div>
           <div class="archive-summary">${escapeHtml(s.summary || `${msgCount} recorded messages.`)}</div>
         </div>
       `;
@@ -580,19 +633,47 @@ function buildStockReply(queryText) {
   return `Current pharmacy stock status:\n${lines.join("\n")}`;
 }
 
+function matchClinicalGuidelines(text) {
+  const lower = String(text || "").toLowerCase();
+  const scored = CLINICAL_GUIDELINES.map((g) => {
+    let score = 0;
+    for (const kw of g.keywords) {
+      if (lower.includes(kw)) score += 1;
+    }
+    return { g, score };
+  })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return scored.slice(0, 2).map((x) => x.g);
+}
+
 function looksLikeClinicalOrSoap(text) {
   const lower = String(text || "").toLowerCase();
   if (/\b(soap|subjective|objective|assessment|plan|note)\b/.test(lower)) return true;
-  if (/\b(pain|fever|cough|headache|bp|vitals|temp|symptom|patient|diagnosis|dose|medication|rash|nausea|dizzy)\b/.test(lower)) return true;
+  if (/\b(pain|fever|cough|headache|bp|vitals|temp|symptom|patient|diagnosis|dose|medication|rash|nausea|dizzy|wheeze|diarrhea|diarrhoea)\b/.test(lower)) return true;
   return false;
 }
 
 function buildConversationalReply(prompt) {
   const lower = String(prompt || "").trim().toLowerCase();
   if (/^(hi|hey|hello|yo|sup|good morning|good afternoon|good evening)\b/.test(lower)) {
-    return "Hey! I'm **MARIA**. How can I help you today—chatting, checking pharmacy stock, or working through a clinical case?";
+    return "Hey! I'm **MARIA**. How can I help you today—chatting, checking pharmacy stock, assisting with clinical guidelines, or drafting a SOAP note?";
   }
-  return `Got it—you said: "${prompt}". Ask me anything, check pharmacy stock, or share patient symptoms when you want a SOAP note.`;
+  return `Got it—you said: "${prompt}". Ask me anything, check pharmacy stock, or share patient symptoms for clinical decision support or a SOAP note.`;
+}
+
+function buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines) {
+  const top = matchedGuidelines[0];
+  const stockSummary = state.pharmacyStock.length
+    ? state.pharmacyStock.map((s) => `${s.medication_name} (${s.quantity} ${s.unit || "units"})`).join(", ")
+    : "None loaded";
+
+  const soapBlock = state.soapAutoMode
+    ? `\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Consider **${top.condition}** (differentials: ${top.differentials})\n- **P:** ${top.treatments}`
+    : "";
+
+  return `**Assisted Clinical Guidance — ${top.condition}**\n- **Differentials to consider:** ${top.differentials}\n- **Standard treatment / medicine approaches:** ${top.treatments}\n- **Red flags to rule out:** ${top.redFlags}\n- **Precautions:** ${top.precautions}\n- **Current pharmacy stock snapshot:** ${stockSummary}${soapBlock}\n\n*Decision-support reference only; verify diagnosis, dosing, and dispensing with a qualified clinician or pharmacist.*`;
 }
 
 async function generateAssistantReply(prompt) {
@@ -600,6 +681,7 @@ async function generateAssistantReply(prompt) {
     return buildStockReply(prompt);
   }
 
+  const matchedGuidelines = matchClinicalGuidelines(prompt);
   const apiKey = (els.geminiKeyInput?.value || "").trim() || localStorage.getItem(GEMINI_KEY_STORAGE) || "";
   const patientSummary = [
     els.patientNameInput.value.trim() ? `Patient: ${els.patientNameInput.value.trim()}` : "",
@@ -614,6 +696,13 @@ async function generateAssistantReply(prompt) {
     .map((s) => `${s.medication_name}: ${s.quantity} ${s.unit || "units"}`)
     .join("; ");
 
+  const guidelineContext = matchedGuidelines
+    .map(
+      (g) =>
+        `[${g.condition}] Differentials: ${g.differentials}. Treatments: ${g.treatments}. Red flags: ${g.redFlags}. Precautions: ${g.precautions}.`
+    )
+    .join(" ");
+
   if (apiKey && navigator.onLine) {
     try {
       const res = await fetch(
@@ -626,7 +715,7 @@ async function generateAssistantReply(prompt) {
               {
                 parts: [
                   {
-                    text: `You are MARIA, a helpful clinical & pharmacy AI assistant. Converse naturally like a capable assistant. Only include a SOAP note if the user asks for one or provides patient symptoms/vitals to document. Context: ${patientSummary || "None"}. Pharmacy stock: ${stockContext || "None"}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
+                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only include a SOAP note if requested or if patient symptoms/vitals are documented and SOAP mode is Auto. Approved guidelines: ${guidelineContext || "General primary care principles"}. Patient context: ${patientSummary || "None"}. Pharmacy stock: ${stockContext || "None"}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
                   }
                 ]
               }
@@ -638,12 +727,16 @@ async function generateAssistantReply(prompt) {
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (text) return text;
     } catch {
-      // Fall back to local response
+      // Fall back to local guideline or conversational response
     }
   }
 
+  if (matchedGuidelines.length > 0) {
+    return buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines);
+  }
+
   if (state.soapAutoMode && looksLikeClinicalOrSoap(prompt)) {
-    return `Here is a draft SOAP note based on what you shared:\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Clinical assessment pending verification.\n- **P:** Confirm history, check red flags, and verify medication availability.`;
+    return `Here is a draft SOAP note based on what you shared:\n\n**Draft SOAP Summary**\n- **S:** ${prompt}\n- **O:** ${patientSummary || "Vitals/context not entered"}\n- **A:** Clinical assessment pending verification.\n- **P:** Clarify symptom history, check red flags, and verify medication availability.`;
   }
 
   return buildConversationalReply(prompt);
@@ -658,7 +751,7 @@ function renderChatFeed() {
         <div class="msg-row ${isUser ? "user" : "ai"}">
           <div class="avatar ${isUser ? "user" : "ai"}">${isUser ? "U" : "M"}</div>
           <div class="msg-bubble">
-            <div class="msg-meta">${isUser ? "Clinician" : "MARIA &bull; Clinical AI Assistant"}</div>
+            <div class="msg-meta">${isUser ? "Clinician" : "MARIA • Clinical AI Assistant"}</div>
             <div class="msg-text">${formatSimpleMarkdown(m.text)}</div>
           </div>
         </div>
@@ -681,14 +774,14 @@ function formatSimpleMarkdown(text) {
 
 function escapeHtml(str) {
   return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """);
 }
 
 function escapeAttr(str) {
-  return escapeHtml(str).replace(/'/g, "&#39;");
+  return escapeHtml(str).replace(/'/g, "'");
 }
 
 function initVoiceRecognition() {
@@ -820,7 +913,7 @@ function bindEvents() {
       <div class="msg-row ai">
         <div class="avatar ai">M</div>
         <div class="msg-bubble">
-          <div class="msg-meta">MARIA &bull; Clinical AI Assistant</div>
+          <div class="msg-meta">MARIA • Clinical AI Assistant</div>
           <div class="msg-text"><p>Started a fresh consultation. Enter patient context or ask a clinical question.</p></div>
         </div>
       </div>
