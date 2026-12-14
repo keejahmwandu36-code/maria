@@ -80,11 +80,11 @@ const els = {};
 
 function escapeHtml(value) {
   return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """)
+    .replace(/'/g, "'");
 }
 
 function escapeAttr(value) {
@@ -285,7 +285,6 @@ function applyRoleAndView() {
   els.switchToAdminBtn?.classList.toggle("hidden", !isAdmin);
   els.switchToClinicalBtn?.classList.toggle("hidden", !isAdmin);
 
-  // Hide archived consultations UI and clear cached consultations for non-admins
   els.archivedCountLabel?.classList.toggle("hidden", !isAdmin);
   els.archiveList?.classList.toggle("hidden", !isAdmin);
   els.exportJsonBtn?.classList.toggle("hidden", !isAdmin);
@@ -1012,6 +1011,12 @@ function toggleMobileSidebar(forceOpen) {
   els.sidebar.classList.toggle("open", shouldOpen);
   els.sidebar.classList.toggle("active", shouldOpen);
 
+  if (shouldOpen) {
+    els.sidebar.style.zIndex = "1001";
+  } else {
+    els.sidebar.style.zIndex = "";
+  }
+
   let backdrop = document.getElementById("sidebarBackdrop");
   if (!backdrop) {
     backdrop = document.createElement("div");
@@ -1045,13 +1050,16 @@ function setupMobileSidebarControls() {
       closeBtn.type = "button";
       closeBtn.textContent = "× Close Menu";
       closeBtn.style.cssText = "width:100%;margin-bottom:10px;padding:8px 12px;border-radius:8px;cursor:pointer;";
-      closeBtn.addEventListener("click", () => toggleMobileSidebar(false));
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleMobileSidebar(false);
+      });
       els.sidebar.prepend(closeBtn);
     }
 
     els.sidebar.addEventListener("click", (e) => {
       if (window.innerWidth <= 900 && e.target.closest("button") && e.target.id !== "closeSidebarMobileBtn") {
-        toggleMobileSidebar(false);
+        setTimeout(() => toggleMobileSidebar(false), 50);
       }
     });
   }
@@ -1060,6 +1068,7 @@ function setupMobileSidebarControls() {
     const backdrop = document.getElementById("sidebarBackdrop");
     if (window.innerWidth > 900) {
       els.sidebar?.classList.remove("open", "active");
+      if (els.sidebar) els.sidebar.style.zIndex = "";
       if (backdrop) backdrop.style.display = "none";
     }
   });
