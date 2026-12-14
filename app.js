@@ -78,6 +78,28 @@ const state = {
 
 const els = {};
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """)
+    .replace(/'/g, "'");
+}
+
+function escapeAttr(value) {
+  return escapeHtml(value).replace(/`/g, "`");
+}
+
+function normalizeRole(rawRole) {
+  const cleaned = String(rawRole || "").trim().toLowerCase();
+  return ALLOWED_ROLES.has(cleaned) ? cleaned : "clinician";
+}
+
+function isAdminUser() {
+  return normalizeRole(state.role) === "admin";
+}
+
 function cacheElements() {
   const ids = [
     "loginGate", "portalLoginForm", "loginEmailInput", "loginPasswordInput",
@@ -116,7 +138,9 @@ function loadLocalData() {
     state.syncQueue = [];
   }
   try {
-    state.archivedSessions = JSON.parse(localStorage.getItem(ARCHIVE_CACHE_KEY) || "[]");
+    state.archivedSessions = isAdminUser()
+      ? JSON.parse(localStorage.getItem(ARCHIVE_CACHE_KEY) || "[]")
+      : [];
   } catch {
     state.archivedSessions = [];
   }
@@ -134,7 +158,11 @@ function loadLocalData() {
 
 function saveLocalData() {
   localStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(state.syncQueue));
-  localStorage.setItem(ARCHIVE_CACHE_KEY, JSON.stringify(state.archivedSessions));
+  if (isAdminUser()) {
+    localStorage.setItem(ARCHIVE_CACHE_KEY, JSON.stringify(state.archivedSessions));
+  } else {
+    localStorage.removeItem(ARCHIVE_CACHE_KEY);
+  }
   localStorage.setItem(STOCK_CACHE_KEY, JSON.stringify(state.pharmacyStock));
 }
 
@@ -237,40 +265,50 @@ async function flushSyncQueue() {
   await syncRemoteData();
 }
 
-function normalizeRole(rawRole) {
-  const cleaned = String(rawRole || "").trim().toLowerCase();
-  return ALLOWED_ROLES.has(cleaned) ? cleaned : "clinician";
-}
-
 function applyRoleAndView() {
   if (!state.session) {
-    els.appShell.classList.add("hidden");
-    els.loginGate.classList.remove("hidden");
+    els.appShell?.classList.add("hidden");
+    els.loginGate?.classList.remove("hidden");
     return;
   }
 
-  els.loginGate.classList.add("hidden");
-  els.appShell.classList.remove("hidden");
+  els.loginGate?.classList.add("hidden");
+  els.appShell?.classList.remove("hidden");
 
   const displayName = state.profile?.full_name || state.profile?.email || state.session.user.email || "User";
   const normalizedRole = normalizeRole(state.role);
-  els.activeUserLabel.textContent = `${displayName} (${normalizedRole})`;
+  if (els.activeUserLabel) {
+    els.activeUserLabel.textContent = `${displayName} (${normalizedRole})`;
+  }
 
   const isAdmin = normalizedRole === "admin";
-  els.switchToAdminBtn.classList.toggle("hidden", !isAdmin);
-  els.switchToClinicalBtn.classList.toggle("hidden", !isAdmin);
+  els.switchToAdminBtn?.classList.toggle("hidden", !isAdmin);
+  els.switchToClinicalBtn?.classList.toggle("hidden", !isAdmin);
+
+  // Hide archived consultations UI and clear cached consultations for non-admins
+  els.archivedCountLabel?.classList.toggle("hidden", !isAdmin);
+  els.archiveList?.classList.toggle("hidden", !isAdmin);
+  els.exportJsonBtn?.classList.toggle("hidden", !isAdmin);
+  if (!isAdmin) {
+    state.archivedSessions = [];
+    localStorage.removeItem(ARCHIVE_CACHE_KEY);
+    if (els.archiveList) els.archiveList.innerHTML = "";
+    if (els.adminArchiveViewer) els.adminArchiveViewer.innerHTML = "";
+  }
 
   if (state.activeView === "admin" && isAdmin) {
-    els.clinicalView.classList.add("hidden");
-    els.adminView.classList.remove("hidden");
-    els.clinicalSidebarControls.classList.add("hidden");
-    els.roleSubtitle.textContent = "Admin Dashboard";
+    els.clinicalView?.classList.add("hidden");
+    els.adminView?.classList.remove("hidden");
+    els.clinicalSidebarControls?.classList.add("hidden");
+    if (els.roleSubtitle) els.roleSubtitle.textContent = "Admin Dashboard";
   } else {
     state.activeView = "clinical";
-    els.adminView.classList.add("hidden");
-    els.clinicalView.classList.remove("hidden");
-    els.clinicalSidebarControls.classList.remove("hidden");
-    els.roleSubtitle.textContent = `${normalizedRole.charAt(0).toUpperCase() + normalizedRole.slice(1)} Workspace`;
+    els.adminView?.classList.add("hidden");
+    els.clinicalView?.classList.remove("hidden");
+    els.clinicalSidebarControls?.classList.remove("hidden");
+    if (els.roleSubtitle) {
+      els.roleSubtitle.textContent = `${normalizedRole.charAt(0).toUpperCase() + normalizedRole.slice(1)} Workspace`;
+    }
   }
 }
 
@@ -311,6 +349,11 @@ async function resolveUserRole() {
     state.role = normalizeRole(metaRole);
   }
 
+  if (!isAdminUser()) {
+    state.archivedSessions = [];
+    localStorage.removeItem(ARCHIVE_CACHE_KEY);
+  }
+
   state.activeView = state.role === "admin" ? "admin" : "clinical";
 }
 
@@ -328,6 +371,11 @@ async function fetchRemoteStock() {
 }
 
 async function fetchRemoteConsultations() {
+  if (!isAdminUser()) {
+    state.archivedSessions = [];
+    localStorage.removeItem(ARCHIVE_CACHE_KEY);
+    return;
+  }
   if (!state.supabase || !navigator.onLine) return;
   const { data, error } = await state.supabase
     .from("consultations")
@@ -344,7 +392,11 @@ async function fetchRemoteConsultations() {
 async function syncRemoteData() {
   if (!navigator.onLine || !state.supabase) return;
   await fetchRemoteStock();
-  await fetchRemoteConsultations();
+  if (isAdminUser()) {
+    await fetchRemoteConsultations();
+  } else {
+    state.archivedSessions = [];
+  }
   renderStockTable();
   renderArchiveSidebar();
   renderAdminArchiveViewer();
@@ -475,8 +527,41 @@ async function handleStockSubmit(e) {
   }
 }
 
+function renderChatFeed() {
+  if (!els.chatFeed) return;
+  if (!state.messages.length) {
+    els.chatFeed.innerHTML = `<div class="muted-small">Start a clinical session, check pharmacy stock, or dictate notes.</div>`;
+    return;
+  }
+
+  els.chatFeed.innerHTML = state.messages
+    .map((m) => {
+      const roleLabel = m.role === "user" ? "Clinician / Patient" : "MARIA";
+      const safeText = escapeHtml(m.text || "").replace(/\n/g, "<br>");
+      return `
+        <div class="chat-msg ${m.role === "user" ? "user-msg" : "ai-msg"}">
+          <div class="msg-meta">${escapeHtml(roleLabel)}</div>
+          <div class="msg-body">${safeText}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
+}
+
+function appendMessage(role, text) {
+  state.messages.push({ role, text: String(text || ""), at: new Date().toISOString() });
+  renderChatFeed();
+}
+
 function renderArchiveSidebar() {
   if (!els.archivedCountLabel || !els.archiveList) return;
+  if (!isAdminUser()) {
+    els.archiveList.innerHTML = "";
+    return;
+  }
+
   els.archivedCountLabel.textContent = `Archived Sessions (${state.archivedSessions.length})`;
 
   if (!state.archivedSessions.length) {
@@ -500,48 +585,101 @@ function renderArchiveSidebar() {
 }
 
 window.loadArchivedSession = function loadArchivedSession(index) {
+  if (!isAdminUser()) return;
   const sessionItem = state.archivedSessions[index];
   if (!sessionItem) return;
-  els.patientNameInput.value = sessionItem.patient_name || "";
-  els.patientAgeInput.value = sessionItem.patient_age || "";
-  els.patientSexInput.value = sessionItem.patient_sex || "Female";
-  els.patientVitalsInput.value = sessionItem.vitals || "";
+  if (els.patientNameInput) els.patientNameInput.value = sessionItem.patient_name || "";
+  if (els.patientAgeInput) els.patientAgeInput.value = sessionItem.patient_age || "";
+  if (els.patientSexInput) els.patientSexInput.value = sessionItem.patient_sex || "Female";
+  if (els.patientVitalsInput) els.patientVitalsInput.value = sessionItem.vitals || "";
 
   state.messages = Array.isArray(sessionItem.transcript) ? [...sessionItem.transcript] : [];
   renderChatFeed();
+  openAdminConsultationModal(index);
 };
 
 function renderAdminArchiveViewer() {
   if (!els.adminArchiveViewer) return;
+  if (!isAdminUser()) {
+    els.adminArchiveViewer.innerHTML = "";
+    return;
+  }
   if (!state.archivedSessions.length) {
     els.adminArchiveViewer.innerHTML = `<p class="muted-cell">No archived consultations available.</p>`;
     return;
   }
 
   els.adminArchiveViewer.innerHTML = state.archivedSessions
-    .map((s) => {
+    .map((s, idx) => {
       const msgCount = Array.isArray(s.transcript) ? s.transcript.length : 0;
       const dateStr = s.created_at ? new Date(s.created_at).toLocaleString() : "Recent";
       return `
-        <div class="archive-card">
+        <div class="archive-card" style="cursor:pointer;" onclick="openAdminConsultationModal(${idx})">
           <div class="archive-card-top">
             <strong>${escapeHtml(s.patient_name || "Unnamed Patient")}</strong>
             <span class="sub-muted">${escapeHtml(dateStr)}</span>
           </div>
           <div class="sub-muted">Age: ${escapeHtml(s.patient_age || "-")} • Sex: ${escapeHtml(s.patient_sex || "-")} • Vitals: ${escapeHtml(s.vitals || "-")}</div>
           <div class="archive-summary">${escapeHtml(s.summary || `${msgCount} recorded messages.`)}</div>
+          <div class="sub-muted" style="margin-top:6px;">Click to view full consultation →</div>
         </div>
       `;
     })
     .join("");
 }
 
+window.openAdminConsultationModal = function openAdminConsultationModal(index) {
+  if (!isAdminUser()) return;
+  const s = state.archivedSessions[index];
+  if (!s) return;
+
+  let modal = document.getElementById("adminConsultationModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "adminConsultationModal";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.75);display:flex;align-items:center;justify-content:center;z-index:10000;padding:16px;";
+    modal.innerHTML = `
+      <div style="background:#0f2424;border:1px solid #1f4d4d;border-radius:12px;max-width:680px;width:100%;max-height:85vh;overflow-y:auto;padding:20px;color:#e6f7f7;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;">
+          <h3 id="modalPatientTitle" style="margin:0;"></h3>
+          <button type="button" id="closeAdminConsultModalBtn" class="mini-btn">Close</button>
+        </div>
+        <p id="modalPatientMeta" class="sub-muted"></p>
+        <h4>Summary / SOAP</h4>
+        <pre id="modalConsultSummary" style="white-space:pre-wrap;font-family:inherit;background:#091818;padding:12px;border-radius:8px;"></pre>
+        <h4>Full Transcript</h4>
+        <div id="modalConsultTranscript" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.style.display = "none";
+    });
+    document.getElementById("closeAdminConsultModalBtn").addEventListener("click", () => {
+      modal.style.display = "none";
+    });
+  }
+
+  document.getElementById("modalPatientTitle").textContent = s.patient_name || "Unnamed Patient";
+  document.getElementById("modalPatientMeta").textContent =
+    `Age: ${s.patient_age || "-"} • Sex: ${s.patient_sex || "-"} • Vitals: ${s.vitals || "-"} • Mode: ${s.soap_mode || "-"}`;
+  document.getElementById("modalConsultSummary").textContent = s.summary || "No summary recorded.";
+
+  const transcriptBox = document.getElementById("modalConsultTranscript");
+  const msgs = Array.isArray(s.transcript) ? s.transcript : [];
+  transcriptBox.innerHTML = msgs.length
+    ? msgs.map((m) => `<div style="background:#091818;padding:10px;border-radius:8px;"><strong>${escapeHtml((m.role || "note").toUpperCase())}:</strong> ${escapeHtml(m.text || m.content || "")}</div>`).join("")
+    : `<div class="sub-muted">No transcript messages recorded.</div>`;
+
+  modal.style.display = "flex";
+};
+
 async function archiveCurrentSession() {
   const record = {
-    patient_name: els.patientNameInput.value.trim() || "Walk-in Patient",
-    patient_age: els.patientAgeInput.value.trim() || "",
-    patient_sex: els.patientSexInput.value || "Female",
-    vitals: els.patientVitalsInput.value.trim() || "",
+    patient_name: els.patientNameInput?.value.trim() || "Walk-in Patient",
+    patient_age: els.patientAgeInput?.value.trim() || "",
+    patient_sex: els.patientSexInput?.value || "Female",
+    vitals: els.patientVitalsInput?.value.trim() || "",
     soap_mode: state.soapAutoMode ? "Auto" : "Manual",
     transcript: state.messages,
     summary: state.messages.length
@@ -550,16 +688,18 @@ async function archiveCurrentSession() {
     created_at: new Date().toISOString()
   };
 
-  state.archivedSessions.unshift(record);
-  saveLocalData();
-  renderArchiveSidebar();
-  renderAdminArchiveViewer();
+  if (isAdminUser()) {
+    state.archivedSessions.unshift(record);
+    saveLocalData();
+    renderArchiveSidebar();
+    renderAdminArchiveViewer();
+  }
 
   if (navigator.onLine && state.supabase) {
     const { error } = await state.supabase.from("consultations").insert([record]);
     if (error) {
       enqueueAction({ type: "archive_consultation", payload: record });
-    } else {
+    } else if (isAdminUser()) {
       await fetchRemoteConsultations();
       renderArchiveSidebar();
       renderAdminArchiveViewer();
@@ -834,7 +974,7 @@ async function generateAssistantReply(prompt, options = {}) {
               {
                 parts: [
                   {
-                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only mention pharmacy stock if the user asks about stock or a medication. When producing a SOAP note, summarize key clinical facts concisely into S, O, A, P instead of pasting raw transcript dialogue, and always include the active patient context in O. Approved guidelines: ${guidelineContext || "General primary care principles"}. Session clinical summary: ${clinicalSourceText || "None"}. Active patient context: ${patientSummary}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
+                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only mention pharmacy stock if the user asks about stock or a medication. When producing a SOAP note, summarize key clinical facts concisely into S, O, A, P instead of copying raw chat.\n\nPatient context: ${patientSummary}\nGuidelines: ${guidelineContext || "General clinical support."}\n\nUser message: ${prompt}`
                   }
                 ]
               }
@@ -842,243 +982,194 @@ async function generateAssistantReply(prompt, options = {}) {
           })
         }
       );
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return text;
+
+      if (res.ok) {
+        const json = await res.json();
+        const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text && text.trim()) return text.trim();
+      }
     } catch {
-      // Fall back to local guideline or conversational response
+      // Fall back to local clinical/conversational logic
     }
   }
 
-  if (matchedGuidelines.length > 0) {
-    return buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, wantsSoap);
-  }
-
-  if (wantsSoap || (state.soapAutoMode && looksLikeClinicalOrSoap(clinicalSourceText))) {
-    return `Here is a compiled SOAP note based on the consultation:\n\n${buildSoapNoteBlock(getSessionClinicalText(prompt), patientSummary, [])}`;
+  if (matchedGuidelines.length > 0 || looksLikeClinicalOrSoap(clinicalSourceText)) {
+    if (matchedGuidelines.length > 0) {
+      return buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, wantsSoap);
+    }
+    return buildSoapNoteBlock(clinicalSourceText, patientSummary, []);
   }
 
   return buildConversationalReply(prompt);
 }
 
-function renderChatFeed() {
-  if (!els.chatFeed || !state.messages.length) return;
-  els.chatFeed.innerHTML = state.messages
-    .map((m) => {
-      const isUser = m.role === "user";
-      return `
-        <div class="msg-row ${isUser ? "user" : "ai"}">
-          <div class="avatar ${isUser ? "user" : "ai"}">${isUser ? "U" : "M"}</div>
-          <div class="msg-bubble">
-            <div class="msg-meta">${isUser ? "Clinician" : "MARIA • Clinical AI Assistant"}</div>
-            <div class="msg-text">${formatSimpleMarkdown(m.text)}</div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-  els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
+function toggleMobileSidebar(forceOpen) {
+  if (!els.sidebar) return;
+  const shouldOpen = typeof forceOpen === "boolean"
+    ? forceOpen
+    : !els.sidebar.classList.contains("open");
+
+  els.sidebar.classList.toggle("open", shouldOpen);
+  els.sidebar.classList.toggle("active", shouldOpen);
+
+  let backdrop = document.getElementById("sidebarBackdrop");
+  if (!backdrop) {
+    backdrop = document.createElement("div");
+    backdrop.id = "sidebarBackdrop";
+    backdrop.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:998;display:none;";
+    document.body.appendChild(backdrop);
+    backdrop.addEventListener("click", () => toggleMobileSidebar(false));
+  }
+  backdrop.style.display = shouldOpen && window.innerWidth <= 900 ? "block" : "none";
 }
 
-function appendMessage(role, text) {
-  state.messages.push({ role, text, timestamp: new Date().toISOString() });
-  renderChatFeed();
+function setupMobileSidebarControls() {
+  if (els.menuToggleBtn) {
+    els.menuToggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleMobileSidebar();
+    });
+  }
+
+  if (els.adminMenuToggleBtn) {
+    els.adminMenuToggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleMobileSidebar();
+    });
+  }
+
+  if (els.sidebar) {
+    if (!document.getElementById("closeSidebarMobileBtn")) {
+      const closeBtn = document.createElement("button");
+      closeBtn.id = "closeSidebarMobileBtn";
+      closeBtn.type = "button";
+      closeBtn.textContent = "× Close Menu";
+      closeBtn.style.cssText = "width:100%;margin-bottom:10px;padding:8px 12px;border-radius:8px;cursor:pointer;";
+      closeBtn.addEventListener("click", () => toggleMobileSidebar(false));
+      els.sidebar.prepend(closeBtn);
+    }
+
+    els.sidebar.addEventListener("click", (e) => {
+      if (window.innerWidth <= 900 && e.target.closest("button") && e.target.id !== "closeSidebarMobileBtn") {
+        toggleMobileSidebar(false);
+      }
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    const backdrop = document.getElementById("sidebarBackdrop");
+    if (window.innerWidth > 900) {
+      els.sidebar?.classList.remove("open", "active");
+      if (backdrop) backdrop.style.display = "none";
+    }
+  });
 }
 
-function formatSimpleMarkdown(text) {
-  return escapeHtml(text)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\n/g, "<br>");
-}
-
-function escapeHtml(str) {
-  return String(str || "")
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-   .replace(/"/g, "&quot;");
-}
-
-function escapeAttr(str) {
-  return escapeHtml(str).replace(/'/g, "'");
-}
-
-async function submitPromptText(promptText, options = {}) {
-  const prompt = String(promptText || "").trim();
-  if (!prompt) return;
-  els.promptInput.value = "";
-  appendMessage("user", prompt);
-  const reply = await generateAssistantReply(prompt, options);
-  appendMessage("ai", reply);
-}
-
-function getCombinedVoiceText() {
-  return `${state.voiceFinalTranscript} ${state.voiceInterimTranscript}`.replace(/\s+/g, " ").trim();
-}
-
-function initVoiceRecognition() {
+function setupVoiceRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRecognition) return;
+  if (!SpeechRecognition || !els.voiceBtn) return;
 
-  const rec = new SpeechRecognition();
-  rec.lang = "en-US";
-  rec.interimResults = true;
-  rec.continuous = true;
+  const recognition = new SpeechRecognition();
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  state.recognition = recognition;
 
-  rec.onstart = () => {
-    state.isListening = true;
-    els.recordingBar?.classList.remove("hidden");
-    if (els.recordingStatusText) {
-      els.recordingStatusText.textContent = "Recording session... speak freely, tap Stop when finished.";
-    }
-  };
-
-  rec.onresult = (event) => {
-    let finalChunk = "";
-    let interimChunk = "";
+  recognition.onresult = (event) => {
+    let interim = "";
+    let finalText = "";
     for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      const piece = event.results[i][0]?.transcript || "";
+      const chunk = event.results[i][0]?.transcript || "";
       if (event.results[i].isFinal) {
-        finalChunk += `${piece} `;
+        finalText += chunk;
       } else {
-        interimChunk += `${piece} `;
+        interim += chunk;
       }
     }
-
-    if (finalChunk.trim()) {
-      state.voiceFinalTranscript = `${state.voiceFinalTranscript} ${finalChunk.trim()}`.trim();
+    if (finalText) {
+      state.voiceFinalTranscript = `${state.voiceFinalTranscript} ${finalText}`.trim();
     }
-    state.voiceInterimTranscript = interimChunk.trim();
-
-    const combined = getCombinedVoiceText();
-    if (combined) {
-      if (els.promptInput) {
-        els.promptInput.value = combined;
-      }
-      if (els.recordingStatusText) {
-        els.recordingStatusText.textContent = `Session transcript: "${combined}"`;
-      }
+    state.voiceInterimTranscript = interim;
+    if (els.promptInput) {
+      els.promptInput.value = `${state.voiceFinalTranscript} ${state.voiceInterimTranscript}`.trim();
     }
   };
 
-  rec.onerror = (event) => {
-    const errCode = event?.error || "unknown";
-    if (errCode === "no-speech" && state.isListening && !state.voiceManualStop) {
+  recognition.onend = async () => {
+    state.isListening = false;
+    els.recordingBar?.classList.add("hidden");
+    const combined = `${state.voiceFinalTranscript} ${state.voiceInterimTranscript}`.trim();
+    state.voiceFinalTranscript = "";
+    state.voiceInterimTranscript = "";
+    if (!state.voiceManualStop && combined) {
+      appendMessage("user", combined);
+      const reply = await generateAssistantReply(combined, { fromVoiceStop: true });
+      appendMessage("ai", reply);
+    }
+    state.voiceManualStop = false;
+  };
+
+  recognition.onerror = () => {
+    state.isListening = false;
+    els.recordingBar?.classList.add("hidden");
+  };
+
+  els.voiceBtn.addEventListener("click", () => {
+    if (state.isListening) {
+      state.voiceManualStop = false;
+      recognition.stop();
       return;
     }
-    state.isListening = false;
+    state.voiceFinalTranscript = els.promptInput?.value.trim() || "";
+    state.voiceInterimTranscript = "";
+    state.voiceManualStop = false;
+    state.isListening = true;
+    els.recordingBar?.classList.remove("hidden");
+    if (els.recordingStatusText) els.recordingStatusText.textContent = "Listening...";
+    recognition.start();
+  });
+
+  els.stopVoiceBtn?.addEventListener("click", () => {
     state.voiceManualStop = true;
-    els.recordingBar?.classList.add("hidden");
-    appendMessage("ai", `Voice transcription stopped due to browser speech error (${errCode}). Check microphone permission or type your note.`);
-  };
-
-  rec.onend = () => {
-    if (state.isListening && !state.voiceManualStop) {
-      try {
-        rec.start();
-        return;
-      } catch {
-        // Fall through to stopped state
-      }
-    }
-
-    state.isListening = false;
-    els.recordingBar?.classList.add("hidden");
-  };
-
-  state.recognition = rec;
-}
-
-function startVoiceSession() {
-  if (!state.recognition) {
-    appendMessage("ai", "Speech recognition is not supported in this browser; please type your prompt.");
-    return;
-  }
-  state.voiceManualStop = false;
-  state.voiceFinalTranscript = "";
-  state.voiceInterimTranscript = "";
-  try {
-    state.recognition.start();
-  } catch {
-    // Already started
-  }
-}
-
-function stopVoiceSession() {
-  state.voiceManualStop = true;
-  state.isListening = false;
-  els.recordingBar?.classList.add("hidden");
-  try {
-    state.recognition?.stop();
-  } catch {
-    // Ignore if already stopped
-  }
-
-  const finalText = (els.promptInput?.value || getCombinedVoiceText() || "").trim();
-  state.voiceFinalTranscript = "";
-  state.voiceInterimTranscript = "";
-  if (finalText) {
-    submitPromptText(finalText, { fromVoiceStop: true });
-  }
+    recognition.stop();
+  });
 }
 
 function bindEvents() {
-  els.menuToggleBtn?.addEventListener("click", () => {
-    els.sidebar?.classList.toggle("open");
-  });
-
-  els.adminMenuToggleBtn?.addEventListener("click", () => {
-    els.sidebar?.classList.toggle("open");
-  });
-
-  window.addEventListener("online", async () => {
-    updateQueueUI();
-    await flushSyncQueue();
-  });
-
-  window.addEventListener("offline", () => {
-    updateQueueUI();
-  });
-
-  els.flushQueueBtn?.addEventListener("click", flushSyncQueue);
-
-  els.geminiKeyInput?.addEventListener("change", () => {
-    localStorage.setItem(GEMINI_KEY_STORAGE, els.geminiKeyInput.value.trim());
-  });
+  setupMobileSidebarControls();
+  setupVoiceRecognition();
 
   els.portalLoginForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    els.loginErrorBox.classList.add("hidden");
-
-    if (!state.supabase) {
-      els.loginErrorBox.textContent = "Supabase client failed to initialize.";
-      els.loginErrorBox.classList.remove("hidden");
-      return;
+    if (!state.supabase) return;
+    if (els.loginErrorBox) {
+      els.loginErrorBox.textContent = "";
+      els.loginErrorBox.classList.add("hidden");
     }
+    if (els.loginSubmitBtn) els.loginSubmitBtn.disabled = true;
 
-    const email = els.loginEmailInput.value.trim();
-    const password = els.loginPasswordInput.value;
-    els.loginSubmitBtn.disabled = true;
-    els.loginSubmitBtn.textContent = "Signing in...";
-
+    const email = els.loginEmailInput?.value.trim() || "";
+    const password = els.loginPasswordInput?.value || "";
     const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
-    els.loginSubmitBtn.disabled = false;
-    els.loginSubmitBtn.textContent = "Sign In to MARIA";
 
+    if (els.loginSubmitBtn) els.loginSubmitBtn.disabled = false;
     if (error) {
-      els.loginErrorBox.textContent = error.message;
-      els.loginErrorBox.classList.remove("hidden");
+      if (els.loginErrorBox) {
+        els.loginErrorBox.textContent = error.message || "Sign-in failed.";
+        els.loginErrorBox.classList.remove("hidden");
+      }
       return;
     }
 
     state.session = data.session;
     await resolveUserRole();
+    loadLocalData();
     applyRoleAndView();
-    els.portalLoginForm.reset();
     await syncRemoteData();
   });
 
   els.logoutBtn?.addEventListener("click", async () => {
+    state.archivedSessions = [];
+    localStorage.removeItem(ARCHIVE_CACHE_KEY);
     if (state.supabase) {
       await state.supabase.auth.signOut();
     }
@@ -1089,101 +1180,103 @@ function bindEvents() {
     applyRoleAndView();
   });
 
-  els.switchToAdminBtn?.addEventListener("click", async () => {
-    if (normalizeRole(state.role) !== "admin") return;
+  els.switchToAdminBtn?.addEventListener("click", () => {
+    if (!isAdminUser()) return;
     state.activeView = "admin";
     applyRoleAndView();
-    await syncRemoteData();
+    renderStockTable();
+    renderAdminArchiveViewer();
   });
 
   els.switchToClinicalBtn?.addEventListener("click", () => {
     state.activeView = "clinical";
     applyRoleAndView();
-  });
-
-  els.refreshAdminDataBtn?.addEventListener("click", syncRemoteData);
-
-  els.transcribeModeBtn?.addEventListener("click", () => {
-    state.soapAutoMode = !state.soapAutoMode;
-    els.soapModeState.textContent = state.soapAutoMode ? "Auto" : "Manual";
+    renderArchiveSidebar();
   });
 
   els.newConsultationBtn?.addEventListener("click", () => {
     state.messages = [];
-    els.patientNameInput.value = "";
-    els.patientAgeInput.value = "";
-    els.patientVitalsInput.value = "";
-    els.chatFeed.innerHTML = `
-      <div class="msg-row ai">
-        <div class="avatar ai">M</div>
-        <div class="msg-bubble">
-          <div class="msg-meta">MARIA • Clinical AI Assistant</div>
-          <div class="msg-text"><p>Started a fresh consultation. Enter patient context or ask a clinical question.</p></div>
-        </div>
-      </div>
-    `;
+    if (els.patientNameInput) els.patientNameInput.value = "";
+    if (els.patientAgeInput) els.patientAgeInput.value = "";
+    if (els.patientVitalsInput) els.patientVitalsInput.value = "";
+    renderChatFeed();
+  });
+
+  els.geminiKeyInput?.addEventListener("change", () => {
+    localStorage.setItem(GEMINI_KEY_STORAGE, els.geminiKeyInput.value.trim());
+  });
+
+  els.transcribeModeBtn?.addEventListener("click", () => {
+    state.soapAutoMode = !state.soapAutoMode;
+    if (els.soapModeState) {
+      els.soapModeState.textContent = state.soapAutoMode ? "Auto" : "Manual";
+    }
   });
 
   els.archiveBtn?.addEventListener("click", archiveCurrentSession);
 
   els.exportJsonBtn?.addEventListener("click", () => {
+    if (!isAdminUser()) return;
     const blob = new Blob([JSON.stringify(state.archivedSessions, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "maria-archived-sessions.json";
+    a.download = "maria-archived-consultations.json";
     a.click();
     URL.revokeObjectURL(url);
   });
 
   els.composerForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const prompt = els.promptInput.value.trim();
-    if (!prompt) return;
-    await submitPromptText(prompt);
+    const text = els.promptInput?.value.trim() || "";
+    if (!text) return;
+    if (els.promptInput) els.promptInput.value = "";
+    appendMessage("user", text);
+    const reply = await generateAssistantReply(text);
+    appendMessage("ai", reply);
   });
-
-  els.voiceBtn?.addEventListener("click", () => {
-    if (state.isListening) {
-      stopVoiceSession();
-    } else {
-      startVoiceSession();
-    }
-  });
-
-  els.stopVoiceBtn?.addEventListener("click", stopVoiceSession);
 
   els.stockForm?.addEventListener("submit", handleStockSubmit);
   els.cancelStockEditBtn?.addEventListener("click", resetStockForm);
+  els.refreshAdminDataBtn?.addEventListener("click", async () => {
+    await flushSyncQueue();
+    await syncRemoteData();
+  });
+
+  els.flushQueueBtn?.addEventListener("click", flushSyncQueue);
+
+  window.addEventListener("online", async () => {
+    updateQueueUI();
+    await flushSyncQueue();
+  });
+  window.addEventListener("offline", updateQueueUI);
 }
 
-async function boot() {
+async function initApp() {
   cacheElements();
-  loadLocalData();
   initSupabase();
-  initVoiceRecognition();
   bindEvents();
   updateQueueUI();
-  renderStockTable();
-  renderArchiveSidebar();
-  renderAdminArchiveViewer();
 
   if (state.supabase) {
     const { data } = await state.supabase.auth.getSession();
     state.session = data?.session || null;
-    if (state.session) {
-      await resolveUserRole();
-    }
   }
 
-  applyRoleAndView();
+  if (state.session) {
+    await resolveUserRole();
+  }
 
-  if (state.session && navigator.onLine && state.supabase) {
-    await syncRemoteData();
-    if (state.syncQueue.length > 0) {
-      await flushSyncQueue();
-    }
+  loadLocalData();
+  applyRoleAndView();
+  renderChatFeed();
+  renderStockTable();
+  renderArchiveSidebar();
+  renderAdminArchiveViewer();
+
+  if (state.session && navigator.onLine) {
+    await flushSyncQueue();
   }
 }
 
-boot();
+document.addEventListener("DOMContentLoaded", initApp);
