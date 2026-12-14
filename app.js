@@ -8,12 +8,12 @@ const CLINICAL_GUIDELINES = [
   {
     id: "febrile-illness",
     condition: "Acute Febrile Illness / Suspected Malaria",
-    keywords: ["fever", "chills", "sweating", "malaria", "rigors", "body ache", "temperature", "temp", "vomiting", "vomit", "appetite"],
-    symptoms: "Fever, chills, headache, myalgias, fatigue, vomiting, decreased appetite.",
+    keywords: ["fever", "chills", "sweating", "malaria", "rigors", "body ache", "temperature", "temp", "vomiting", "vomit", "appetite", "stomach", "nausea", "headache"],
+    symptoms: "Fever, chills, headache, abdominal discomfort/nausea/vomiting, reduced appetite.",
     redFlags: "Altered consciousness, severe dehydration, persistent vomiting, respiratory distress, seizures, or bleeding.",
-    differentials: "Malaria, viral upper respiratory infection, typhoid/enteric fever, urinary tract infection.",
-    treatments: "Antipyretics (e.g., paracetamol per standard dosing) for fever/comfort; diagnostic testing (RDT/microscopy) and approved antimalarial therapy when confirmed; oral fluids.",
-    precautions: "Verify diagnostic test results before antimicrobials where indicated; check age, weight, pregnancy status, and hepatic/renal function."
+    differentials: "Malaria, viral upper respiratory infection, typhoid/enteric fever, acute gastroenteritis, UTI.",
+    treatments: "Confirmatory malaria testing (RDT/microscopy) and approved antimalarial therapy if positive; oral hydration; antipyretic/analgesic review (avoiding duplicate/excess paracetamol dosing).",
+    precautions: "Check cumulative paracetamol intake over recent days before additional doses; verify test results, hydration, and age/weight/pregnancy considerations."
   },
   {
     id: "uri-respiratory",
@@ -653,13 +653,76 @@ function getSessionClinicalText(currentPrompt) {
     .trim();
 
   const cleanedForSubjective = combined
-    .replace(/\b(hi|hello|hey)\s+maria\b/gi, "")
+    .replace(/\b(hi|hello|hey)(\s+[a-z]+)?\b/gi, "")
     .replace(/\bhow are you\b/gi, "")
-    .replace(/\b(i'?m alright|all right)\b/gi, "")
+    .replace(/\b(i'?m alright|all right|alright)\b/gi, "")
+    .replace(/\b(what seems to be the problem|so what we'?re gonna do|we'?re going to say|just in case|then i can see what)\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
 
   return cleanedForSubjective || combined;
+}
+
+function summarizeSubjectivePoints(rawClinicalText) {
+  const text = String(rawClinicalText || "").toLowerCase();
+  if (!text.trim()) return "No subjective complaints recorded.";
+
+  const symptoms = [];
+  const symptomMap = [
+    ["fever", "fever"],
+    ["headache", "headaches"],
+    ["stomach ache", "stomach aches"],
+    ["stomach", "abdominal discomfort"],
+    ["nauseous", "nausea"],
+    ["nausea", "nausea"],
+    ["vomiting", "vomiting"],
+    ["vomit", "vomiting"],
+    ["appetite", "decreased appetite"],
+    ["diarrhea", "diarrhea"],
+    ["diarrhoea", "diarrhoea"],
+    ["cough", "cough"],
+    ["sore throat", "sore throat"],
+    ["wheeze", "wheezing"],
+    ["breathless", "shortness of breath"],
+    ["shortness of breath", "shortness of breath"],
+    ["chills", "chills"],
+    ["fatigue", "fatigue"]
+  ];
+
+  for (const [needle, label] of symptomMap) {
+    if (text.includes(needle) && !symptoms.includes(label)) {
+      symptoms.push(label);
+    }
+  }
+
+  const parts = [];
+  if (symptoms.length > 0) {
+    parts.push(`Reports ${symptoms.join(", ")}`);
+  } else {
+    parts.push(rawClinicalText.trim());
+  }
+
+  const medMatches = [...text.matchAll(/\b(paracetamol|ibuprofen|amoxicillin|artemether|lumefantrine|ors|zinc|metronidazole|cetirizine)\b/gi)]
+    .map((m) => m[1].toLowerCase());
+  const uniqueMeds = [...new Set(medMatches)];
+
+  const durationMatch = text.match(/\b(?:past|last|for)\s+(?:the\s+)?(?:past\s+)?(\d+|one|two|three|four|five|six|seven)\s+(days?|weeks?|hours?)\b/i);
+  const doseMatch = text.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+doses?\b/i);
+
+  if (uniqueMeds.length > 0 || durationMatch || doseMatch) {
+    const medBits = [];
+    if (uniqueMeds.length > 0) medBits.push(uniqueMeds.join(", "));
+    if (doseMatch) medBits.push(`${doseMatch[1]} doses`);
+    if (durationMatch) medBits.push(`over ${durationMatch[1]} ${durationMatch[2]}`);
+    parts.push(`Prior meds: ${medBits.join(" ")}`);
+  }
+
+  if (/\bno\s+(diarrhea|diarrhoea|vomiting|fever|cough|headache)\b/i.test(text)) {
+    const negs = [...text.matchAll(/\bno\s+(diarrhea|diarrhoea|vomiting|fever|cough|headache)\b/gi)].map((m) => m[1].toLowerCase());
+    parts.push(`Denies ${[...new Set(negs)].join(", ")}`);
+  }
+
+  return `${parts.join(". ")}.`;
 }
 
 function isSoapRequest(text) {
@@ -698,23 +761,33 @@ function buildConversationalReply(prompt) {
 
 function formatPatientObjective(patientSummary) {
   const parts = [];
-  if (els.patientNameInput?.value.trim()) parts.push(`Patient: ${els.patientNameInput.value.trim()}`);
-  if (els.patientAgeInput?.value.trim()) parts.push(`Age: ${els.patientAgeInput.value.trim()}`);
-  if (els.patientSexInput?.value) parts.push(`Sex: ${els.patientSexInput.value}`);
-  if (els.patientVitalsInput?.value.trim()) parts.push(`Vitals: ${els.patientVitalsInput.value.trim()}`);
-  return parts.length ? parts.join(", ") : (patientSummary || "Vitals/context not entered");
+  const name = els.patientNameInput?.value.trim();
+  const age = els.patientAgeInput?.value.trim();
+  const sex = els.patientSexInput?.value;
+  const vitals = els.patientVitalsInput?.value.trim();
+
+  const demoParts = [];
+  if (name) demoParts.push(name);
+  if (age) demoParts.push(`${age}y`);
+  if (sex) demoParts.push(sex);
+
+  if (demoParts.length) parts.push(demoParts.join(", "));
+  if (vitals) parts.push(`Vitals/Metrics: ${vitals}`);
+
+  return parts.length ? parts.join(" | ") : (patientSummary || "Vitals/context not entered");
 }
 
 function buildSoapNoteBlock(subjectiveText, objectiveText, matchedGuidelines) {
   const top = matchedGuidelines[0];
+  const conciseSubjective = summarizeSubjectivePoints(subjectiveText);
   const assessmentLine = top
-    ? `Suspected/consider **${top.condition}** (differentials: ${top.differentials})`
+    ? `Suspected **${top.condition}**; differentials include ${top.differentials}`
     : "Clinical assessment pending further history, exam, and diagnostic tests.";
   const planLine = top
-    ? `${top.treatments} Check red flags (${top.redFlags}) and precautions (${top.precautions}).`
+    ? `${top.treatments} Precautions: ${top.precautions} Rule out red flags: ${top.redFlags}`
     : "Clarify symptom timeline, check red flags, and verify appropriate treatment options.";
 
-  return `**SOAP Note**\n- **S:** ${subjectiveText || "No subjective history recorded."}\n- **O:** ${objectiveText}\n- **A:** ${assessmentLine}\n- **P:** ${planLine}`;
+  return `**SOAP Note**\n- **S:** ${conciseSubjective}\n- **O:** ${objectiveText}\n- **A:** ${assessmentLine}\n- **P:** ${planLine}`;
 }
 
 function buildGuidelineDecisionSupport(prompt, patientSummary, matchedGuidelines, forceSoap) {
@@ -761,7 +834,7 @@ async function generateAssistantReply(prompt, options = {}) {
               {
                 parts: [
                   {
-                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only mention pharmacy stock if the user asks about stock or a medication. Compile a clean SOAP note when requested, when voice recording stops with SOAP mode Auto, or when patient symptoms/vitals are documented with SOAP mode Auto. Approved guidelines: ${guidelineContext || "General primary care principles"}. Session clinical summary: ${clinicalSourceText || "None"}. Patient context: ${patientSummary}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
+                    text: `You are MARIA, a clinical & pharmacy AI assistant. Converse naturally, ask clarifying questions when needed, and use the approved clinical guideline reference below when discussing conditions or treatments. Only mention pharmacy stock if the user asks about stock or a medication. When producing a SOAP note, summarize key clinical facts concisely into S, O, A, P instead of pasting raw transcript dialogue, and always include the active patient context in O. Approved guidelines: ${guidelineContext || "General primary care principles"}. Session clinical summary: ${clinicalSourceText || "None"}. Active patient context: ${patientSummary}. SOAP mode: ${state.soapAutoMode ? "Auto" : "Manual"}. User: ${prompt}`
                   }
                 ]
               }
@@ -823,7 +896,7 @@ function escapeHtml(str) {
     .replace(/&/g, "&")
     .replace(/</g, "<")
     .replace(/>/g, ">")
-    .replace(/"/g, "&quot;");
+   .replace(/"/g, "&quot;");
 }
 
 function escapeAttr(str) {
