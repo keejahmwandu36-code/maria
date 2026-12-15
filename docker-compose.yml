@@ -3,5 +3,5 @@ services:
     build: .
     container_name: maria-web
     ports:
-      - "8080:80"
+      - "8090:80"
     restart: unless-stopped
